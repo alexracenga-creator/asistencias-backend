@@ -1,0 +1,404 @@
+﻿
+> src\server.ts:672:app.post('/api/assistances', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:673:    if (!roles(req, ['TECNICO']))
+  src\server.ts:674:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:675:    const b = req.body || {};
+  src\server.ts:676:    if (!b.requestedResourceId && !b.customResourceText)
+  src\server.ts:677:        return reply.code(400).send({ error: 'RECURSO_REQUERIDO' });
+  src\server.ts:678:    const locationIdRaw = b.assistanceLocationId ?? b.ubicacion_atencion_id ?? null;
+  src\server.ts:679:    const activeLocations = await q(`SELECT id FROM asistencias.ubicaciones_atencion WHERE sede_id=$1 AND activa=true`, [req.user.sedeId]);
+  src\server.ts:680:    let locationId = null;
+  src\server.ts:681:    if (locationIdRaw !== null && locationIdRaw !== '') {
+  src\server.ts:682:        if (!Number.isSafeInteger(Number(locationIdRaw)) || Number(locationIdRaw) <= 0)
+  src\server.ts:683:            return reply.code(400).send({ error: 'UBICACION_NO_VALIDA_PARA_ESTA_SEDE' });
+  src\server.ts:684:        const validLocation = await q(`SELECT id FROM asistencias.ubicaciones_atencion WHERE id=$1 AND sede_id=$2 AND activa=true`, [Number(locationIdRaw), req.user.sedeId]);
+  src\server.ts:685:        if (!validLocation.length) return reply.code(400).send({ error: 'UBICACION_NO_VALIDA_PARA_ESTA_SEDE' });
+  src\server.ts:686:        locationId = Number(locationIdRaw);
+  src\server.ts:687:    } else if (activeLocations.length > 0) {
+  src\server.ts:688:        return reply.code(400).send({ error: 'UBICACION_ATENCION_REQUERIDA' });
+  src\server.ts:689:    }
+  src\server.ts:690:    const r = await q(`INSERT INTO asistencias.asistencias
+  src\server.ts:691:    (tecnico_id,recurso_id,recurso_otro,observacion,direccion_tecnico,latitud,longitud,estado,sede_id,ubicacion_atencion_id)
+  src\server.ts:692:    VALUES($1,$2,$3,$4,$5,$6,$7,'NUEVA',$8,$9) RETURNING *`, [req.user.id, b.requestedResourceId || null, b.customResourceText || null, null,
+  src\server.ts:693:        b.technicianAddress || null, b.latitude ?? null, b.longitude ?? null, req.user.sedeId, locationId]);
+  src\server.ts:694:    return reply.code(201).send({ assistance: r[0] });
+  src\server.ts:695:});
+  src\server.ts:696:app.get('/api/assistances/mine', { preHandler: auth }, async (req) => {
+  src\server.ts:697:    if (await isGlobalPanelAdmin(req.user)) return { assistances: [] }; // GLOBAL_ADMIN_EMPTY_ASSISTANCES
+  src\server.ts:698:    let where = 'a.sede_id=$1', p = [req.user.sedeId];
+  src\server.ts:699:    if (req.user.rol === 'TECNICO') {
+  src\server.ts:700:        where = 'a.tecnico_id=$1';
+  src\server.ts:701:        p = [req.user.id];
+  src\server.ts:702:    }
+  src\server.ts:703:    else if (req.user.rol === 'CONDUCTOR') {
+  src\server.ts:704:        where = 'a.conductor_id=$1';
+  src\server.ts:705:        p = [req.user.id];
+  src\server.ts:706:    }
+  src\server.ts:707:    else if (req.user.rol === 'GESTOR') {
+  src\server.ts:708:        where = 'a.sede_id=$1';
+  src\server.ts:709:        p = [req.user.sedeId];
+  src\server.ts:710:    }
+  src\server.ts:711:    return { assistances: await q(`SELECT a.*,r.nombre recurso_nombre,r.nombre resource,t.nombre_completo tecnico_nombre,t.nombre_completo technician_name,
+  src\server.ts:712:    t.telefono tecnico_telefono,t.telefono technician_phone,c.nombre_completo conductor_nombre,c.telefono conductor_telefono,
+  src\server.ts:713:    c.nombre_completo driver_name,c.telefono driver_phone,a.direccion_tecnico technician_address,
+  src\server.ts:714:    a.latitud latitude,a.longitud longitude,a.solicitada_at requested_at,a.estado status,ua.nombre AS ubicacion_atencion_nombre
+  src\server.ts:715:    FROM asistencias.asistencias a LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id
+  src\server.ts:716:    LEFT JOIN asistencias.ubicaciones_atencion ua ON ua.id=a.ubicacion_atencion_id
+  src\server.ts:717:    LEFT JOIN asistencias.usuarios t ON t.id=a.tecnico_id LEFT JOIN asistencias.usuarios c ON c.id=a.conductor_id
+> src\server.ts:740:app.post('/api/assistances/:id/accept', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:741:    if (!roles(req, ['CONDUCTOR']))
+  src\server.ts:742:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:743:    const id = req.params.id, c = await pool.connect();
+  src\server.ts:744:    try {
+  src\server.ts:745:        await c.query('BEGIN');
+  src\server.ts:746:        const a = await c.query('SELECT * FROM asistencias.asistencias WHERE id=$1 FOR UPDATE', [id]);
+  src\server.ts:747:        if (!a.rows[0] || a.rows[0].estado !== 'NUEVA' || Number(a.rows[0].sede_id) !== Number(req.user.sedeId)) {
+  src\server.ts:748:            await c.query('ROLLBACK');
+  src\server.ts:749:            return reply.code(409).send({ error: 'ASISTENCIA_NO_DISPONIBLE' });
+  src\server.ts:750:        }
+  src\server.ts:751:        const route = await c.query(`
+  src\server.ts:752:  SELECT 1
+  src\server.ts:753:  FROM asistencias.estado_conductores
+  src\server.ts:754:  WHERE conductor_id=$1
+  src\server.ts:755:    AND ruta_activa=true
+  src\server.ts:756:    AND ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date
+  src\server.ts:757:    AND COALESCE(estado,'DISPONIBLE') <> 'VEHICULO_VARADO'
+  src\server.ts:758:`, [req.user.id]);
+  src\server.ts:759:
+  src\server.ts:760:if (!route.rows[0]) {
+  src\server.ts:761:  await c.query('ROLLBACK');
+  src\server.ts:762:  return reply.code(409).send({ error: 'RUTA_NO_ACTIVA' });
+  src\server.ts:763:}
+  src\server.ts:764:const busy = await c.query(`SELECT id FROM asistencias.asistencias WHERE conductor_id=$1
+  src\server.ts:765:      AND estado IN('ASIGNADA','ACCEPTED','EN_CAMINO','EN_ASISTENCIA') LIMIT 1`, [req.user.id]);
+  src\server.ts:766:        if (busy.rows[0]) {
+  src\server.ts:767:            await c.query('ROLLBACK');
+  src\server.ts:768:            return reply.code(409).send({ error: 'CONDUCTOR_CON_ASISTENCIA_ACTIVA' });
+  src\server.ts:769:        }
+  src\server.ts:770:        const r = await c.query(`INSERT INTO asistencias.asistencia_asignaciones
+  src\server.ts:771:      (asistencia_id,conductor_id,aceptado_at) VALUES($1,$2,now()) RETURNING *`, [id, req.user.id]);
+  src\server.ts:772:        await c.query(`UPDATE asistencias.asistencias SET conductor_id=$2,estado='ACCEPTED',aceptada_at=now(),updated_at=now() WHERE id=$1`, [id, req.user.id]);
+  src\server.ts:773:        await c.query('COMMIT');
+  src\server.ts:774:        return { assignment: r.rows[0] };
+  src\server.ts:775:    }
+  src\server.ts:776:    catch (e) {
+  src\server.ts:777:        await c.query('ROLLBACK');
+  src\server.ts:778:        if (e.code === '23505')
+  src\server.ts:779:            return reply.code(409).send({ error: 'YA_TOMADA_POR_OTRO_CONDUCTOR' });
+  src\server.ts:780:        throw e;
+  src\server.ts:781:    }
+  src\server.ts:782:    finally {
+  src\server.ts:783:        c.release();
+  src\server.ts:784:    }
+  src\server.ts:785:});
+> src\server.ts:786:app.post('/api/assistances/:id/assign', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:787:    if (!roles(req, ['GESTOR', 'ADMIN']))
+  src\server.ts:788:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:789:
+  src\server.ts:790:    const id = req.params.id, b = req.body || {}, cid = Number(b.conductorId);
+  src\server.ts:791:
+  src\server.ts:792:    if (!cid)
+  src\server.ts:793:        return reply.code(400).send({ error: 'CONDUCTOR_REQUERIDO' });
+  src\server.ts:794:
+  src\server.ts:795:    const c = await pool.connect();
+  src\server.ts:796:
+  src\server.ts:797:    try {
+  src\server.ts:798:        await c.query('BEGIN');
+  src\server.ts:799:
+  src\server.ts:800:        const a = await c.query(
+  src\server.ts:801:            'SELECT * FROM asistencias.asistencias WHERE id=$1 FOR UPDATE',
+  src\server.ts:802:            [id]
+  src\server.ts:803:        );
+  src\server.ts:804:
+  src\server.ts:805:        if (!a.rows[0]) {
+  src\server.ts:806:            await c.query('ROLLBACK');
+  src\server.ts:807:            return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' });
+  src\server.ts:808:        }
+  src\server.ts:809:
+  src\server.ts:810:        const assistance = a.rows[0];
+  src\server.ts:811:
+  src\server.ts:812:        // Las asistencias finalizadas no admiten nuevas asignaciones.
+  src\server.ts:813:        if (['COMPLETADA', 'CANCELADA'].includes(
+  src\server.ts:814:            String(assistance.estado || '').toUpperCase()
+  src\server.ts:815:        )) {
+  src\server.ts:816:            await c.query('ROLLBACK');
+  src\server.ts:817:            return reply.code(409).send({
+  src\server.ts:818:                error: 'ASISTENCIA_NO_REASIGNABLE',
+  src\server.ts:819:                estadoActual: assistance.estado,
+  src\server.ts:820:                message: 'No se puede asignar un conductor a una asistencia finalizada.'
+  src\server.ts:821:            });
+  src\server.ts:822:        }
+  src\server.ts:823:
+  src\server.ts:824:        if (Number(assistance.sede_id) !== Number(req.user.sedeId)) {
+  src\server.ts:825:            await c.query('ROLLBACK');
+  src\server.ts:826:            return reply.code(403).send({ error: 'SEDE_NO_AUTORIZADA' });
+  src\server.ts:827:        }
+  src\server.ts:828:
+  src\server.ts:829:        const cv = await c.query(`
+  src\server.ts:830:            SELECT u.id
+  src\server.ts:831:            FROM asistencias.usuarios u
+> src\server.ts:1012:app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:1013:    const id = req.params.id, n = String(req.body?.status || '');
+  src\server.ts:1014:    const allowed = ['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'];
+  src\server.ts:1015:    if (!allowed.includes(n))
+  src\server.ts:1016:        return reply.code(400).send({ error: 'ESTADO_INVALIDO' });
+  src\server.ts:1017:    const c = await pool.connect();
+  src\server.ts:1018:    try {
+  src\server.ts:1019:        await c.query('BEGIN');
+  src\server.ts:1020:        const a = (await c.query('SELECT * FROM asistencias.asistencias WHERE id=$1 FOR UPDATE', [id])).rows[0];
+  src\server.ts:1021:        if (!a) {
+  src\server.ts:1022:            await c.query('ROLLBACK');
+  src\server.ts:1023:            return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' });
+  src\server.ts:1024:        }
+  src\server.ts:1025:        const ok = (req.user.rol === 'ADMIN' && sameId(a.sede_id, req.user.sedeId)) ||
+  src\server.ts:1026:            (req.user.rol === 'CONDUCTOR' && sameId(a.conductor_id, req.user.id)) ||
+  src\server.ts:1027:            (req.user.rol === 'TECNICO' && sameId(a.tecnico_id, req.user.id)) ||
+  src\server.ts:1028:            (req.user.rol === 'GESTOR' && sameId(a.sede_id, req.user.sedeId));
+  src\server.ts:1029:        if (!ok) {
+  src\server.ts:1030:            await c.query('ROLLBACK');
+  src\server.ts:1031:            return reply.code(403).send({ error: 'NO_AUTORIZADO' });
+  src\server.ts:1032:        }
+  src\server.ts:1033:        if (!STATUS_FLOW[a.estado]?.includes(n)) {
+  src\server.ts:1034:            await c.query('ROLLBACK');
+  src\server.ts:1035:            return reply.code(409).send({ error: 'TRANSICION_ESTADO_NO_PERMITIDA', estadoActual: a.estado, estadoSolicitado: n });
+  src\server.ts:1036:        }
+  src\server.ts:1037:        if (req.user.rol === 'TECNICO' && !['CANCELADA', 'COMPLETADA'].includes(n)) {
+  src\server.ts:1038:            await c.query('ROLLBACK');
+  src\server.ts:1039:            return reply.code(403).send({ error: 'TECNICO_SOLO_PUEDE_CANCELAR_O_COMPLETAR' });
+  src\server.ts:1040:        }
+  src\server.ts:1041:        if (req.user.rol === 'CONDUCTOR' && !['ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'].includes(n)) {
+  src\server.ts:1042:            await c.query('ROLLBACK');
+  src\server.ts:1043:            return reply.code(403).send({ error: 'ESTADO_NO_PERMITIDO_AL_CONDUCTOR' });
+  src\server.ts:1044:        }
+  src\server.ts:1045:        const r = await c.query(`UPDATE asistencias.asistencias SET estado=$2::varchar,
+  src\server.ts:1046:      aceptada_at=CASE WHEN $2::varchar IN('ACCEPTED','ASIGNADA') AND aceptada_at IS NULL THEN now() ELSE aceptada_at END,
+  src\server.ts:1047:      en_camino_at=CASE WHEN $2::varchar='EN_CAMINO' AND en_camino_at IS NULL THEN now() ELSE en_camino_at END,
+  src\server.ts:1048:      en_asistencia_at=CASE WHEN $2::varchar='EN_ASISTENCIA' AND en_asistencia_at IS NULL THEN now() ELSE en_asistencia_at END,
+  src\server.ts:1049:      completada_at=CASE WHEN $2::varchar='COMPLETADA' AND completada_at IS NULL THEN now() ELSE completada_at END,
+  src\server.ts:1050:      cancelada_at=CASE WHEN $2::varchar='CANCELADA' AND cancelada_at IS NULL THEN now() ELSE cancelada_at END,
+  src\server.ts:1051:      updated_at=now() WHERE id=$1 RETURNING *`, [id, n]);
+  src\server.ts:1052:        if (n === 'COMPLETADA' || n === 'CANCELADA') {
+  src\server.ts:1053:            await c.query(`UPDATE asistencias.asistencia_asignaciones SET activo=false,finalizado_at=now(),updated_at=now()
+  src\server.ts:1054:        WHERE asistencia_id=$1 AND activo=true`, [id]);
+  src\server.ts:1055:        }
+  src\server.ts:1056:        await c.query(`INSERT INTO asistencias.historial_asistencias
+  src\server.ts:1057:      (asistencia_id,usuario_id,accion,estado_anterior,estado_nuevo,detalle)
+> src\server.ts:1070:app.post('/api/assistances/:id/cancel', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:1071:    const id = req.params.id;
+  src\server.ts:1072:    const a = (await q('SELECT id,tecnico_id,conductor_id,sede_id,estado FROM asistencias.asistencias WHERE id=$1', [id]))[0];
+  src\server.ts:1073:    if (!a)
+  src\server.ts:1074:        return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' });
+  src\server.ts:1075:    const allowed = (req.user.rol === 'ADMIN' && sameId(a.sede_id, req.user.sedeId)) ||
+  src\server.ts:1076:        (req.user.rol === 'TECNICO' && sameId(a.tecnico_id, req.user.id)) ||
+  src\server.ts:1077:        (req.user.rol === 'CONDUCTOR' && sameId(a.conductor_id, req.user.id)) ||
+  src\server.ts:1078:        (req.user.rol === 'GESTOR' && sameId(a.sede_id, req.user.sedeId));
+  src\server.ts:1079:    if (!allowed)
+  src\server.ts:1080:        return reply.code(403).send({ error: 'NO_AUTORIZADO' });
+  src\server.ts:1081:    if (!['NUEVA', 'ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA'].includes(a.estado))
+  src\server.ts:1082:        return reply.code(409).send({ error: 'ASISTENCIA_NO_CANCELABLE', estadoActual: a.estado });
+  src\server.ts:1083:    const c = await pool.connect();
+  src\server.ts:1084:    try {
+  src\server.ts:1085:        await c.query('BEGIN');
+  src\server.ts:1086:        const r = await c.query(`UPDATE asistencias.asistencias SET estado='CANCELADA',cancelada_at=now(),cancelada_por=$2,motivo_cancelacion=$3,updated_at=now() WHERE id=$1 RETURNING *`, [id, req.user.id, 
+req.body?.reason || null]);
+  src\server.ts:1087:        await c.query(`UPDATE asistencias.asistencia_asignaciones SET activo=false,finalizado_at=now(),updated_at=now() WHERE asistencia_id=$1 AND activo=true`, [id]);
+  src\server.ts:1088:        await c.query(`INSERT INTO asistencias.historial_asistencias(asistencia_id,usuario_id,accion,estado_anterior,estado_nuevo,detalle) VALUES($1,$2,'CANCELACION',$3,'CANCELADA',$4::jsonb)`, [id, req.user.id, 
+a.estado, JSON.stringify({ reason: req.body?.reason || null })]);
+  src\server.ts:1089:        await c.query('COMMIT');
+  src\server.ts:1090:        return { assistance: r.rows[0], status: 'CANCELADA' };
+  src\server.ts:1091:    }
+  src\server.ts:1092:    catch (e) {
+  src\server.ts:1093:        await c.query('ROLLBACK');
+  src\server.ts:1094:        throw e;
+  src\server.ts:1095:    }
+  src\server.ts:1096:    finally {
+  src\server.ts:1097:        c.release();
+  src\server.ts:1098:    }
+  src\server.ts:1099:});
+> src\server.ts:1100:app.post('/api/driver/route', { preHandler: auth }, async (req, reply) => {
+  src\server.ts:1101:    if (req.user.rol !== 'CONDUCTOR')
+  src\server.ts:1102:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:1103:
+  src\server.ts:1104:    const active = req.body?.active;
+  src\server.ts:1105:    if (typeof active !== 'boolean')
+  src\server.ts:1106:        return reply.code(400).send({ error: 'DISPONIBILIDAD_INVALIDA' });
+  src\server.ts:1107:
+  src\server.ts:1108:    let result;
+  src\server.ts:1109:
+  src\server.ts:1110:    if (active) {
+  src\server.ts:1111:        result = await q(`
+  src\server.ts:1112:            INSERT INTO asistencias.estado_conductores
+  src\server.ts:1113:                (conductor_id, ruta_activa, ruta_fecha)
+  src\server.ts:1114:            VALUES (
+  src\server.ts:1115:                $1,
+  src\server.ts:1116:                true,
+  src\server.ts:1117:                (now() AT TIME ZONE 'America/Bogota')::date
+  src\server.ts:1118:            )
+  src\server.ts:1119:            ON CONFLICT (conductor_id) DO UPDATE SET
+  src\server.ts:1120:                ruta_activa = true,
+  src\server.ts:1121:                ruta_fecha = (now() AT TIME ZONE 'America/Bogota')::date,
+  src\server.ts:1122:                updated_at = now()
+  src\server.ts:1123:            RETURNING ruta_activa AS route_active, ruta_fecha AS route_date
+  src\server.ts:1124:        `, [req.user.id]);
+  src\server.ts:1125:    } else {
+  src\server.ts:1126:        result = await q(`
+  src\server.ts:1127:            UPDATE asistencias.estado_conductores
+  src\server.ts:1128:            SET ruta_activa = false,
+  src\server.ts:1129:                ruta_fecha = NULL,
+  src\server.ts:1130:                updated_at = now()
+  src\server.ts:1131:            WHERE conductor_id = $1
+  src\server.ts:1132:            RETURNING ruta_activa AS route_active, ruta_fecha AS route_date
+  src\server.ts:1133:        `, [req.user.id]);
+  src\server.ts:1134:    }
+  src\server.ts:1135:
+  src\server.ts:1136:    return result[0] || { route_active: false, route_date: null };
+  src\server.ts:1137:});
+> src\server.ts:1138:app.post('/api/driver/status', { preHandler: auth }, async (req, reply) => {
+  src\server.ts:1139:    if (req.user.rol !== 'CONDUCTOR')
+  src\server.ts:1140:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:1141:    const status = String(req.body?.status || '').trim().toUpperCase();
+  src\server.ts:1142:    // Estos son los cinco estados operativos que utiliza la APK actual.
+  src\server.ts:1143:    const allowed = ['DISPONIBLE', 'EN_ALMUERZO', 'VEHICULO_VARADO', 'OTRA_ACTIVIDAD', 'FINALIZADO'];
+  src\server.ts:1144:    if (!allowed.includes(status))
+  src\server.ts:1145:        return reply.code(400).send({ error: 'ESTADO_CONDUCTOR_INVALIDO', allowed });
+  src\server.ts:1146:    const client = await pool.connect();
+  src\server.ts:1147:    try {
+  src\server.ts:1148:        await client.query('BEGIN');
+  src\server.ts:1149:        if (status === 'EN_ALMUERZO') {
+  src\server.ts:1150:            const active = (await client.query(`SELECT id FROM asistencias.almuerzos
+  src\server.ts:1151:         WHERE conductor_id=$1 AND fin_at IS NULL
+  src\server.ts:1152:         ORDER BY inicio_at DESC LIMIT 1`, [req.user.id])).rows[0];
+  src\server.ts:1153:            if (!active) {
+  src\server.ts:1154:                // El lÃƒÆ’Ã†â€™Ãƒâ€Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬ÂÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Âmite de 60 minutos se calcula por dÃƒÆ’Ã†â€™Ãƒâ€Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â
+ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Âa local de Colombia.
+  src\server.ts:1155:                await client.query(`INSERT INTO asistencias.almuerzos(conductor_id,inicio_at)
+  src\server.ts:1156:           VALUES($1,now())`, [req.user.id]);
+  src\server.ts:1157:            }
+  src\server.ts:1158:        }
+  src\server.ts:1159:        else {
+  src\server.ts:1160:            // Al salir de almuerzo se cierra el registro activo sin duplicarlo.
+  src\server.ts:1161:            await client.query(`UPDATE asistencias.almuerzos
+  src\server.ts:1162:         SET fin_at=now()
+  src\server.ts:1163:         WHERE conductor_id=$1 AND fin_at IS NULL`, [req.user.id]);
+  src\server.ts:1164:        }
+  src\server.ts:1165:        if (status === 'FINALIZADO') {
+  src\server.ts:1166:            // Finalizar jornada cierra cualquier actividad abierta y detiene el seguimiento
+  src\server.ts:1167:            // desde la APK. No modifica asistencias ni borra ubicaciones histÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â³ricas.
+  src\server.ts:1168:            await client.query(`UPDATE asistencias.actividades_conductores
+  src\server.ts:1169:         SET fin_at=now(),updated_at=now()
+  src\server.ts:1170:         WHERE conductor_id=$1 AND fin_at IS NULL`, [req.user.id]);
+  src\server.ts:1171:            await client.query(`INSERT INTO asistencias.estado_conductores
+  src\server.ts:1172:           (conductor_id,estado,actividad_id,actualizado_at,finalizado_at,updated_at)
+  src\server.ts:1173:         VALUES($1,'FINALIZADO',NULL,now(),now(),now())
+  src\server.ts:1174:         ON CONFLICT (conductor_id) DO UPDATE SET
+  src\server.ts:1175:           estado='FINALIZADO',actividad_id=NULL,actualizado_at=now(),
+  src\server.ts:1176:           finalizado_at=now(),updated_at=now()`, [req.user.id]);
+  src\server.ts:1177:        }
+  src\server.ts:1178:        else {
+  src\server.ts:1179:            const activeActivity = (await client.query(`SELECT id FROM asistencias.actividades_conductores
+  src\server.ts:1180:         WHERE conductor_id=$1 AND fin_at IS NULL
+  src\server.ts:1181:         ORDER BY inicio_at DESC LIMIT 1`, [req.user.id])).rows[0];
+  src\server.ts:1182:            await client.query(`INSERT INTO asistencias.estado_conductores
+  src\server.ts:1183:           (conductor_id,estado,actividad_id,actualizado_at,finalizado_at,updated_at)
+> src\server.ts:1200:app.post('/api/driver/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:1201:    if (req.user.rol !== 'CONDUCTOR')
+  src\server.ts:1202:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:1203:    const id = req.params.id;
+  src\server.ts:1204:    const n = String(req.body?.status || '');
+  src\server.ts:1205:    const allowed = ['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'];
+  src\server.ts:1206:    if (!allowed.includes(n))
+  src\server.ts:1207:        return reply.code(400).send({ error: 'ESTADO_INVALIDO' });
+  src\server.ts:1208:    const a = (await q('SELECT * FROM asistencias.asistencias WHERE id=$1', [id]))[0];
+  src\server.ts:1209:    if (!a || !sameId(a.conductor_id, req.user.id))
+  src\server.ts:1210:        return reply.code(403).send({ error: 'NO_AUTORIZADO' });
+  src\server.ts:1211:    if (!STATUS_FLOW[a.estado]?.includes(n))
+  src\server.ts:1212:        return reply.code(409).send({ error: 'TRANSICION_ESTADO_NO_PERMITIDA', estadoActual: a.estado, estadoSolicitado: n });
+  src\server.ts:1213:    if (n === 'ASIGNADA' || n === 'ACCEPTED')
+  src\server.ts:1214:        return reply.code(409).send({ error: 'ESTADO_INICIAL_NO_APLICA_AL_CONDUCTOR' });
+  src\server.ts:1215:    const c = await pool.connect();
+  src\server.ts:1216:    try {
+  src\server.ts:1217:        await c.query('BEGIN');
+  src\server.ts:1218:        const old = (await c.query('SELECT * FROM asistencias.asistencias WHERE id=$1 FOR UPDATE', [id])).rows[0];
+  src\server.ts:1219:        const r = await c.query(`UPDATE asistencias.asistencias SET estado=$2::varchar,
+  src\server.ts:1220:      aceptada_at=CASE WHEN $2::varchar IN('ACCEPTED','ASIGNADA') AND aceptada_at IS NULL THEN now() ELSE aceptada_at END,
+  src\server.ts:1221:      en_camino_at=CASE WHEN $2::varchar='EN_CAMINO' AND en_camino_at IS NULL THEN now() ELSE en_camino_at END,
+  src\server.ts:1222:      en_asistencia_at=CASE WHEN $2::varchar='EN_ASISTENCIA' AND en_asistencia_at IS NULL THEN now() ELSE en_asistencia_at END,
+  src\server.ts:1223:      completada_at=CASE WHEN $2::varchar='COMPLETADA' AND completada_at IS NULL THEN now() ELSE completada_at END,
+  src\server.ts:1224:      cancelada_at=CASE WHEN $2::varchar='CANCELADA' AND cancelada_at IS NULL THEN now() ELSE cancelada_at END,
+  src\server.ts:1225:      updated_at=now() WHERE id=$1 RETURNING *`, [id, n]);
+  src\server.ts:1226:        if (n === 'COMPLETADA' || n === 'CANCELADA')
+  src\server.ts:1227:            await c.query(`UPDATE asistencias.asistencia_asignaciones SET activo=false,finalizado_at=now(),updated_at=now() WHERE asistencia_id=$1 AND activo=true`, [id]);
+  src\server.ts:1228:        await c.query(`INSERT INTO asistencias.historial_asistencias(asistencia_id,usuario_id,accion,estado_anterior,estado_nuevo,detalle) VALUES($1,$2,$3,$4,$5,$6::jsonb)`, [id, req.user.id, 
+`CONDUCTOR_CAMBIO_ESTADO_${n}`, old.estado, n, JSON.stringify({ source: 'driver-api', reason: req.body?.reason || null })]);
+  src\server.ts:1229:        await c.query('COMMIT');
+  src\server.ts:1230:        return { assistance: r.rows[0], status: n };
+  src\server.ts:1231:    }
+  src\server.ts:1232:    catch (e) {
+  src\server.ts:1233:        await c.query('ROLLBACK');
+  src\server.ts:1234:        throw e;
+  src\server.ts:1235:    }
+  src\server.ts:1236:    finally {
+  src\server.ts:1237:        c.release();
+  src\server.ts:1238:    }
+  src\server.ts:1239:});
+> src\server.ts:1240:app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:1241:    if (req.user.rol !== 'CONDUCTOR')
+  src\server.ts:1242:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:1243:    const b = req.body, lat = Number(b?.latitude), lon = Number(b?.longitude);
+  src\server.ts:1244:    if (!Number.isFinite(lat) || !Number.isFinite(lon))
+  src\server.ts:1245:        return reply.code(400).send({ error: 'COORDENADAS_INVALIDAS' });
+  src\server.ts:1246:    const r = await q(`INSERT INTO asistencias.gps_posiciones(usuario_id,asistencia_id,latitud,longitud,precision_metros,velocidad_kmh,rumbo_grados,registrado_at)
+  src\server.ts:1247:    VALUES($1,$2,$3,$4,$5,$6,$7,now()) RETURNING *`, [req.user.id, b.assistance_id || b.assistanceId || null, lat, lon, (b.accuracy_m ?? b.accuracy ?? null), (b.speed_kmh ?? b.speed ?? null), b.heading || null]);
+  src\server.ts:1248:    return { location: r[0] };
+  src\server.ts:1249:});
+  src\server.ts:1250:// Ruta adicional para la APK tÃƒÆ’Ã†â€™Ãƒâ€Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬ÂÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€
+Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©cnica. Se agrega sin alterar las rutas existentes.
+> src\server.ts:1251:app.post('/api/technician/location', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+  src\server.ts:1252:    if (req.user.rol !== 'TECNICO')
+  src\server.ts:1253:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:1254:    const b = req.body;
+  src\server.ts:1255:    const lat = Number(b?.latitude ?? b?.latitud ?? b?.lat);
+  src\server.ts:1256:    const lon = Number(b?.longitude ?? b?.longitud ?? b?.lon ?? b?.lng);
+  src\server.ts:1257:    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180)
+  src\server.ts:1258:        return reply.code(400).send({ error: 'COORDENADAS_INVALIDAS' });
+  src\server.ts:1259:    const assistanceId = b?.assistanceId ?? b?.assistance_id ?? null;
+  src\server.ts:1260:    if (assistanceId) {
+  src\server.ts:1261:        const a = (await q(`SELECT tecnico_id FROM asistencias.asistencias WHERE id=$1`, [assistanceId]))[0];
+  src\server.ts:1262:        if (!a)
+  src\server.ts:1263:            return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' });
+  src\server.ts:1264:        if (!sameId(a.tecnico_id, req.user.id))
+  src\server.ts:1265:            return reply.code(403).send({ error: 'ASISTENCIA_NO_AUTORIZADA' });
+  src\server.ts:1266:    }
+  src\server.ts:1267:    const accuracy = b?.accuracy_m ?? b?.accuracy ?? b?.precision_metros ?? null;
+  src\server.ts:1268:    const speed = b?.speed_kmh ?? b?.speed ?? b?.velocidad_kmh ?? null;
+  src\server.ts:1269:    const heading = b?.heading ?? b?.rumbo_grados ?? null;
+  src\server.ts:1270:    const r = await q(`INSERT INTO asistencias.gps_posiciones
+  src\server.ts:1271:    (usuario_id,asistencia_id,latitud,longitud,precision_metros,velocidad_kmh,rumbo_grados,registrado_at)
+  src\server.ts:1272:    VALUES($1,$2,$3,$4,$5,$6,$7,now()) RETURNING *`, [req.user.id, assistanceId, lat, lon, accuracy, speed, heading]);
+  src\server.ts:1273:    return reply.code(201).send({ location: r[0] });
+  src\server.ts:1274:});
+  src\server.ts:1275:app.get('/api/driver/dashboard', { preHandler: auth }, async (req, reply) => {
+  src\server.ts:1276:    if (req.user.rol !== 'CONDUCTOR')
+  src\server.ts:1277:        return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+  src\server.ts:1278:    const mine = await q(`SELECT a.*,r.nombre recurso_nombre,r.nombre resource,t.nombre_completo tecnico_nombre,t.nombre_completo technician_name,
+  src\server.ts:1279:    t.telefono tecnico_telefono,t.telefono technician_phone,a.direccion_tecnico technician_address,
+  src\server.ts:1280:    a.latitud latitude,a.longitud longitude,a.solicitada_at requested_at,a.estado status
+  src\server.ts:1281:    FROM asistencias.asistencias a LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id
+  src\server.ts:1282:    LEFT JOIN asistencias.usuarios t ON t.id=a.tecnico_id
+  src\server.ts:1283:    WHERE a.conductor_id=$1 AND (COALESCE(a.solicitada_at,a.created_at) AT TIME ZONE 'America/Bogota')::date = (now() AT TIME ZONE 'America/Bogota')::date ORDER BY a.created_at DESC`, [req.user.id]);
+  src\server.ts:1284:    const available = await q(`SELECT a.*,r.nombre recurso_nombre,r.nombre resource,t.nombre_completo tecnico_nombre,t.nombre_completo technician_name,
+  src\server.ts:1285:    t.telefono tecnico_telefono,t.telefono technician_phone,a.direccion_tecnico technician_address,
+  src\server.ts:1286:    a.latitud latitude,a.longitud longitude,a.solicitada_at requested_at,a.estado status
+  src\server.ts:1287:    FROM asistencias.asistencias a LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id
+  src\server.ts:1288:    LEFT JOIN asistencias.usuarios t ON t.id=a.tecnico_id
+  src\server.ts:1289:    WHERE a.estado='NUEVA' AND a.sede_id=$1 AND (COALESCE(a.solicitada_at,a.created_at) AT TIME ZONE 'America/Bogota')::date = (now() AT TIME ZONE 'America/Bogota')::date
+  src\server.ts:1290:    AND NOT EXISTS(SELECT 1 FROM asistencias.asistencia_asignaciones x WHERE x.asistencia_id=a.id AND x.activo=true)
+  src\server.ts:1291:    AND EXISTS (
+  src\server.ts:1292:        SELECT 1 FROM asistencias.estado_conductores ec
+  src\server.ts:1293:        WHERE ec.conductor_id=$2
+  src\server.ts:1294:          AND ec.ruta_activa=true
+  src\server.ts:1295:          AND ec.ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date
+  src\server.ts:1296:    )
+
+
+
