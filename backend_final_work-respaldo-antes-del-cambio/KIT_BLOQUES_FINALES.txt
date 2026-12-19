@@ -1,0 +1,101 @@
+﻿
+========== CIERRE DE FUNCION DE RESERVA Y RUTA SIGUIENTE ==========
+1350:             `, [unidad.id, asistenciaId, row.tecnico_id]);
+1351: 
+1352:             await client.query(`
+1353:                 UPDATE asistencias.conductor_kit_unidades
+1354:                 SET estado = 'OCUPADA', actualizado_at = now()
+1355:                 WHERE id = $1
+1356:             `, [unidad.id]);
+1357: 
+1358:             await client.query(`
+1359:                 INSERT INTO asistencias.conductor_kit_historial (
+1360:                     conductor_id, unidad_id, prestamo_id, asistencia_id,
+1361:                     actor_usuario_panel_id, actor_usuario_app_id, accion, detalle
+1362:                 )
+1363:                 VALUES ($1, $2, $3, $4, $5, $6,
+1364:                         'RECURSO_PRINCIPAL_RESERVADO_EN_CAMINO', $7::jsonb)
+1365:             `, [
+1366:                 conductorId,
+1367:                 unidad.id,
+1368:                 prestamo.rows[0].id,
+1369:                 asistenciaId,
+1370:                 actorPanelId,
+1371:                 actorAppId,
+1372:                 JSON.stringify({
+1373:                     nombre_recurso: unidad.nombre,
+1374:                     origen: 'RECURSO_PRINCIPAL',
+1375:                     estado: 'EN_CAMINO'
+1376:                 })
+1377:             ]);
+1378: 
+1379:             totalReservadas++;
+1380:         }
+1381:     }
+1382: 
+1383:     return { ok: true, reservadas: totalReservadas };
+1384: }
+1385: /* KIT_ADICIONAL_OCUPA_UNIDAD_EXISTENTE_RECHAZA_SIN_STOCK_V1 */
+1386: app.post('/api/assistances/:id/kit/resources', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+1387:     if (req.user.rol !== 'TECNICO')
+1388:         return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+1389: 
+1390:     const id = req.params.id;
+
+========== CONSULTA COMPLETA DE UNIDADES KIT ADMIN ==========
+2790:     if (!await requireKitAdmin(req, reply)) return;
+2791:     const conductorId = Number((req.params as any).id);
+2792:     if (!Number.isSafeInteger(conductorId) || conductorId <= 0 || !await kitConductorPermitido(req, reply, conductorId)) return;
+2793:     try {
+2794:         const resultPromise = pool.query(`
+2795:             SELECT i.id AS item_id,i.nombre,
+2796:                    COUNT(u.id) FILTER (WHERE u.estado <> 'INACTIVA')::int AS cantidad,
+2797:                    COUNT(u.id) FILTER (WHERE u.estado = 'DISPONIBLE')::int AS disponibles,
+2798:                    COUNT(u.id) FILTER (WHERE u.estado = 'OCUPADA')::int AS ocupadas
+2799:             FROM asistencias.conductor_kit_items i
+2800:             LEFT JOIN asistencias.conductor_kit_unidades u ON u.item_id=i.id
+2801:             WHERE i.conductor_id=$1
+2802:             GROUP BY i.id,i.nombre
+2803:             HAVING COUNT(u.id) FILTER (WHERE u.estado <> 'INACTIVA') > 0
+2804:             ORDER BY i.id
+2805:         `, [conductorId]);
+2806: 
+2807:         // Detalle individual de cada unidad y su prÃƒÂ©stamo activo, sin mezclar KIT de conductores.
+2808:         const unidadesPromise = pool.query(`
+2809:             SELECT
+2810:                 u.id AS unidad_id,
+2811:                 u.numero_unidad,
+2812:                 u.estado AS unidad_estado,
+2813:                 i.id AS item_id,
+2814:                 i.nombre AS herramienta,
+2815:                 i.conductor_id,
+2816:                 c.nombre_completo AS conductor_nombre,
+2817:                 p.id AS prestamo_id,
+2818:                 p.asistencia_id,
+2819:                 p.tecnico_id,
+2820:                 t.nombre_completo AS tecnico_nombre,
+2821:                 a.estado AS asistencia_estado,
+2822:                 a.direccion_tecnico AS asistencia_direccion
+2823:             FROM asistencias.conductor_kit_items i
+2824:             INNER JOIN asistencias.conductor_kit_unidades u ON u.item_id=i.id
+2825:             LEFT JOIN asistencias.usuarios c ON c.id=i.conductor_id
+2826:             LEFT JOIN LATERAL (
+2827:                 SELECT pr.id, pr.asistencia_id, pr.tecnico_id
+2828:                 FROM asistencias.conductor_kit_prestamos pr
+2829:                 WHERE pr.unidad_id=u.id AND pr.estado='ACTIVO'
+2830:                 ORDER BY pr.id DESC
+2831:                 LIMIT 1
+2832:             ) p ON true
+2833:             LEFT JOIN asistencias.usuarios t ON t.id=p.tecnico_id
+2834:             LEFT JOIN asistencias.asistencias a ON a.id=p.asistencia_id
+2835:             WHERE i.conductor_id=$1
+2836:               AND u.estado <> 'INACTIVA'
+2837:             ORDER BY i.nombre, u.numero_unidad, u.id
+2838:         `, [conductorId]);
+2839: 
+2840:         // Recursos adicionales solicitados desde la APK + recursos de texto libre
+2841:         // escritos en la asistencia principal. Esta consulta es de solo lectura:
+2842:         // no modifica estados ni participa en el flujo de EN_CAMINO.
+2843:         const adicionalesPromise = pool.query(`
+2844:             SELECT
+2845:                 x.id AS asignacion_id,

@@ -1,0 +1,46 @@
+﻿152: app.get('/health', async () => ({ ok: true, service: 'backend-asistencias' }));
+170: app.post('/api/panel/auth/login', {
+205: app.get('/api/panel/auth/me', { preHandler: auth }, async (req, reply) => {
+210: app.post('/api/auth/login', {
+226: app.get('/api/me', { preHandler: auth }, async (req) => ({ user: req.user }));
+231: app.post('/api/panel/auth/api-permissions', { preHandler: auth }, async (req, reply) => {
+255: app.get('/api/sedes', { preHandler: auth }, async (req) => {
+261: app.post('/api/sedes', { preHandler: auth }, async (req, reply) => {
+282: app.patch('/api/sedes/:id/estado', { preHandler: auth }, async (req, reply) => {
+297: app.delete('/api/sedes/:id', { preHandler: auth }, async (req, reply) => {
+316: app.get('/api/assistance-locations', { preHandler: auth }, async (req, reply) => {
+349: app.post('/api/assistance-locations', { preHandler: auth }, async (req, reply) => {
+370: app.patch('/api/assistance-locations/:id/estado', { preHandler: auth }, async (req, reply) => {
+390: app.delete('/api/assistance-locations/:id', { preHandler: auth }, async (req, reply) => {
+415: app.get('/api/resources', { preHandler: auth }, async () => ({ resources: await q(`SELECT id,codigo,nombre,activo FROM asistencias.recursos WHERE activo=true ORDER BY id`) }));
+416: app.post('/api/assistances', { preHandler: auth }, async (req, reply) => {
+440: app.get('/api/assistances/mine', { preHandler: auth }, async (req) => {
+463: app.get('/api/assistances/available', { preHandler: auth }, async (req, reply) => {
+481: app.post('/api/assistances/:id/accept', { preHandler: auth }, async (req, reply) => {
+527: app.post('/api/assistances/:id/assign', { preHandler: auth }, async (req, reply) => {
+753: app.post('/api/assistances/:id/status', { preHandler: auth }, async (req, reply) => {
+811: app.post('/api/assistances/:id/cancel', { preHandler: auth }, async (req, reply) => {
+841: app.post('/api/driver/route', { preHandler: auth }, async (req, reply) => {
+879: app.post('/api/driver/status', { preHandler: auth }, async (req, reply) => {
+941: app.post('/api/driver/assistances/:id/status', { preHandler: auth }, async (req, reply) => {
+981: app.post('/api/driver/location', { preHandler: auth }, async (req, reply) => {
+992: app.post('/api/technician/location', { preHandler: auth }, async (req, reply) => {
+1016: app.get('/api/driver/dashboard', { preHandler: auth }, async (req, reply) => {
+1052: app.get('/api/locations/drivers/technician', { preHandler: auth }, async (req, reply) => {
+1143: app.get('/api/assistances/:id/route-context', { preHandler: auth }, async (req, reply) => {
+1176: app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, reply) => {
+1242: app.post('/api/driver/route/admin', { preHandler: auth }, async (req, reply) => {
+1303: app.post('/api/locations', { preHandler: auth }, async (req, reply) => {
+1318: app.get('/api/locations/assistance/:id', { preHandler: auth }, async (req, reply) => {
+1328: app.post('/api/lunch/start', { preHandler: auth }, async (req, reply) => {
+1337: app.post('/api/lunch/end', { preHandler: auth }, async (req, reply) => {
+1345: app.post('/api/activities/admin/start', { preHandler: auth }, async (req, reply) => {
+1391: app.post('/api/activities/admin/:id/end', { preHandler: auth }, async (req, reply) => {
+1419: app.post('/api/activities/start', { preHandler: auth }, async (req, reply) => {
+1433: app.post('/api/activities/:id/end', { preHandler: auth }, async (req, reply) => {
+1442: app.get('/api/usuarios', { preHandler: auth }, async (req, reply) => {
+1461: app.post('/api/usuarios', { preHandler: auth }, async (req, reply) => {
+1508: app.delete('/api/usuarios/:id', { preHandler: auth }, async (req, reply) => {
+1651: app.get('/api/historial', { preHandler: auth }, async (req, reply) => {
+2071: app.get('/api/reports/data', { preHandler: auth }, async (req: any, reply) => {
+2096: app.get('/api/reports/export.xlsx', { preHandler: auth }, async (req: any, reply) => {

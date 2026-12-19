@@ -1,0 +1,666 @@
+﻿
+==================================================
+RESERVA RECURSOS ADICIONALES
+LINEAS 1240 A 1365
+==================================================
+1241:         return { assignment: r.rows[0] };
+1242:     }
+1243:     catch (e) {
+1244:         await c.query('ROLLBACK');
+1245:         throw e;
+1246:     }
+1247:     finally {
+1248:         c.release();
+1249:     }
+1250: });
+1251: /* KIT_RECURSOS_ADICIONALES_SEPARADOS_SIN_UNIDAD_FISICA_V1 */
+1252: async function reservarKitAdicionalAlEntrarEnCamino(client, asistenciaId, conductorId, actorPanelId, actorAppId) {
+1253:     // Los recursos adicionales se controlan en su propia tabla temporal.
+1254:     // No se crean ni se ocupan unidades fÃƒÂ­sicas del KIT por estas solicitudes.
+1255:     await client.query(`
+1256:         UPDATE asistencias.conductor_kit_recursos_adicionales
+1257:         SET conductor_id = COALESCE(conductor_id, $2), actualizado_at = now()
+1258:         WHERE asistencia_id = $1 AND estado = 'REGISTRADO'
+1259:     `, [asistenciaId, conductorId]);
+1260:     await client.query(`
+1261:         UPDATE asistencias.conductor_kit_recursos_adicionales_asignaciones
+1262:         SET conductor_id = COALESCE(conductor_id, $2), actualizado_at = now()
+1263:         WHERE asistencia_id = $1 AND estado = 'ACTIVO'
+1264:     `, [asistenciaId, conductorId]);
+1265:     return { ok: true };
+1266: }
+1267: /* KIT_RECURSO_PRINCIPAL_EN_CAMINO_V6 */
+1268: async function reservarKitRecursoPrincipalAlEntrarEnCamino(client, asistenciaId, conductorId, actorPanelId, actorAppId) {
+1269:     if (conductorId == null) return { ok: true, reservadas: 0 };
+1270: 
+1271:     const principal = await client.query(`
+1272:         SELECT a.id, a.tecnico_id, a.recurso_otro, r.nombre AS recurso_nombre
+1273:         FROM asistencias.asistencias a
+1274:         LEFT JOIN asistencias.recursos r ON r.id = a.recurso_id
+1275:         WHERE a.id = $1
+1276:         LIMIT 1
+1277:     `, [asistenciaId]);
+1278: 
+1279:     if (principal.rows.length === 0) return { ok: true, reservadas: 0 };
+1280: 
+1281:     const row = principal.rows[0];
+1282:     const nombre = String(row.recurso_otro || row.recurso_nombre || '').trim();
+1283:     if (!nombre) return { ok: true, reservadas: 0 };
+1284: 
+1285:     const normalizar = value => String(value || '')
+1286:         .normalize('NFD')
+1287:         .replace(/[\u0300-\u036f]/g, '')
+1288:         .trim()
+1289:         .toLowerCase();
+1290: 
+1291:     const nombreNormalizado = normalizar(nombre);
+1292:     const esAmbas = nombreNormalizado === 'ambas' ||
+1293:         nombreNormalizado === 'ambas escaleras';
+1294: 
+1295:     const recursos = esAmbas
+1296:         ? [
+1297:             { clave: 'escalera de extension' },
+1298:             { clave: 'escalera de tijera' }
+1299:         ]
+1300:         : [{ clave: nombreNormalizado }];
+1301: 
+1302:     let totalReservadas = 0;
+1303: 
+1304:     for (const recurso of recursos) {
+1305:         const existentes = await client.query(`
+1306:             SELECT COUNT(*)::int AS total
+1307:             FROM asistencias.conductor_kit_prestamos p
+1308:             INNER JOIN asistencias.conductor_kit_unidades u ON u.id = p.unidad_id
+1309:             INNER JOIN asistencias.conductor_kit_items i ON i.id = u.item_id
+1310:             WHERE p.asistencia_id = $1
+1311:               AND p.estado = 'ACTIVO'
+1312:               AND p.recurso_adicional_id IS NULL
+1313:               AND p.solicitud_id IS NULL
+1314:               AND lower(translate(
+1315:                     btrim(i.nombre), 'Ã¡Ã©Ã­Ã³ÃºÃÃ‰ÃÃ“Ãš', 'aeiouAEIOU'
+1316:                   )) = $2
+1317:         `, [asistenciaId, recurso.clave]);
+1318: 
+1319:         const yaReservadas = Number(existentes.rows[0]?.total || 0);
+1320:         const faltantes = Math.max(0, 1 - yaReservadas);
+1321:         if (faltantes === 0) continue;
+1322: 
+1323:         const unidades = await client.query(`
+1324:             SELECT u.id, i.nombre
+1325:             FROM asistencias.conductor_kit_unidades u
+1326:             INNER JOIN asistencias.conductor_kit_items i ON i.id = u.item_id
+1327:             WHERE i.conductor_id = $1
+1328:               AND lower(translate(
+1329:                     btrim(i.nombre), 'Ã¡Ã©Ã­Ã³ÃºÃÃ‰ÃÃ“Ãš', 'aeiouAEIOU'
+1330:                   )) = $2
+1331:               AND u.estado = 'DISPONIBLE'
+1332:               AND NOT EXISTS (
+1333:                   SELECT 1
+1334:                   FROM asistencias.conductor_kit_prestamos p
+1335:                   WHERE p.unidad_id = u.id
+1336:                     AND p.estado = 'ACTIVO'
+1337:               )
+1338:             ORDER BY u.numero_unidad, u.id
+1339:             LIMIT $3
+1340:             FOR UPDATE OF u SKIP LOCKED
+1341:         `, [conductorId, recurso.clave, faltantes]);
+1342: 
+1343:         for (const unidad of unidades.rows) {
+1344:             const prestamo = await client.query(`
+1345:                 INSERT INTO asistencias.conductor_kit_prestamos (
+1346:                     unidad_id, asistencia_id, tecnico_id, estado
+1347:                 )
+1348:                 VALUES ($1, $2, $3, 'ACTIVO')
+1349:                 RETURNING id
+1350:             `, [unidad.id, asistenciaId, row.tecnico_id]);
+1351: 
+1352:             await client.query(`
+1353:                 UPDATE asistencias.conductor_kit_unidades
+1354:                 SET estado = 'OCUPADA', actualizado_at = now()
+1355:                 WHERE id = $1
+1356:             `, [unidad.id]);
+1357: 
+1358:             await client.query(`
+1359:                 INSERT INTO asistencias.conductor_kit_historial (
+1360:                     conductor_id, unidad_id, prestamo_id, asistencia_id,
+1361:                     actor_usuario_panel_id, actor_usuario_app_id, accion, detalle
+1362:                 )
+1363:                 VALUES ($1, $2, $3, $4, $5, $6,
+1364:                         'RECURSO_PRINCIPAL_RESERVADO_EN_CAMINO', $7::jsonb)
+1365:             `, [
+1366:                 conductorId,
+
+==================================================
+ENDPOINT SOLICITAR RECURSO ADICIONAL
+LINEAS 1380 A 1565
+==================================================
+1381:     }
+1382: 
+1383:     return { ok: true, reservadas: totalReservadas };
+1384: }
+1385: /* KIT_ADICIONAL_OCUPA_UNIDAD_EXISTENTE_RECHAZA_SIN_STOCK_V1 */
+1386: app.post('/api/assistances/:id/kit/resources', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+1387:     if (req.user.rol !== 'TECNICO')
+1388:         return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+1389: 
+1390:     const id = req.params.id;
+1391:     const body = req.body || {};
+1392:     const resourceName = String(body.resourceName || '').trim();
+1393:     const quantity = Number(body.quantity ?? 1);
+1394: 
+1395:     if (!resourceName || resourceName.length > 160)
+1396:         return reply.code(400).send({ error: 'NOMBRE_RECURSO_INVALIDO' });
+1397: 
+1398:     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 50)
+1399:         return reply.code(400).send({ error: 'CANTIDAD_INVALIDA' });
+1400: 
+1401:     const client = await pool.connect();
+1402: 
+1403:     try {
+1404:         await client.query('BEGIN');
+1405: 
+1406:         const assistanceResult = await client.query(`
+1407:             SELECT id, tecnico_id, conductor_id, estado
+1408:             FROM asistencias.asistencias
+1409:             WHERE id = $1
+1410:             FOR UPDATE
+1411:         `, [id]);
+1412: 
+1413:         const assistance = assistanceResult.rows[0];
+1414: 
+1415:         if (!assistance) {
+1416:             await client.query('ROLLBACK');
+1417:             return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' });
+1418:         }
+1419: 
+1420:         if (!sameId(assistance.tecnico_id, req.user.id)) {
+1421:             await client.query('ROLLBACK');
+1422:             return reply.code(403).send({ error: 'NO_AUTORIZADO' });
+1423:         }
+1424: 
+1425:         const activeStatuses = ['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA'];
+1426:         if (!activeStatuses.includes(String(assistance.estado || '').toUpperCase())) {
+1427:             await client.query('ROLLBACK');
+1428:             return reply.code(409).send({
+1429:                 error: 'ASISTENCIA_NO_ACTIVA',
+1430:                 estadoActual: assistance.estado
+1431:             });
+1432:         }
+1433: 
+1434:         if (assistance.conductor_id == null) {
+1435:             await client.query('ROLLBACK');
+1436:             return reply.code(409).send({
+1437:                 error: 'ASISTENCIA_SIN_CONDUCTOR',
+1438:                 message: 'La asistencia todavÃƒÂ­a no tiene un conductor asignado.'
+1439:             });
+1440:         }
+1441: 
+1442:         // Bloquea ÃƒÂºnicamente unidades fÃƒÂ­sicas existentes y disponibles del KIT
+1443:         // del conductor asignado. SKIP LOCKED evita que dos solicitudes ocupen
+1444:         // simultÃƒÂ¡neamente la misma unidad.
+1445:         // Nombre dinÃ¡mico solicitado: se asocia a una unidad fÃ­sica disponible
+1446:         // del KIT del conductor, priorizando coincidencias de nombre cuando existan.
+1447:         const unitsResult = await client.query(`
+1448:             SELECT u.id, u.item_id, u.numero_unidad, i.nombre
+1449:             FROM asistencias.conductor_kit_unidades u
+1450:             INNER JOIN asistencias.conductor_kit_items i ON i.id = u.item_id
+1451:             WHERE i.conductor_id = $1
+1452:               AND u.estado = 'DISPONIBLE'
+1453:               AND NOT EXISTS (
+1454:                   SELECT 1 FROM asistencias.conductor_kit_prestamos p
+1455:                   WHERE p.unidad_id = u.id AND p.estado = 'ACTIVO'
+1456:               )
+1457:             ORDER BY CASE WHEN lower(btrim(i.nombre)) = lower(btrim($2)) THEN 0 ELSE 1 END,
+1458:                      u.numero_unidad, u.id
+1459:             LIMIT $3
+1460:             FOR UPDATE OF u SKIP LOCKED
+1461:         `, [assistance.conductor_id, resourceName, quantity]);
+1462: 
+1463:         if (unitsResult.rows.length < quantity) {
+1464:             const available = unitsResult.rows.length;
+1465:             await client.query('ROLLBACK');
+1466:             return reply.code(409).send({
+1467:                 error: 'RECURSO_NO_DISPONIBLE',
+1468:                 resourceName,
+1469:                 quantityRequested: quantity,
+1470:                 quantityAvailable: available,
+1471:                 message: available === 0
+1472:                     ? 'Este recurso no estÃƒÂ¡ disponible en el KIT del conductor.'
+1473:                     : `Solo hay ${available} unidad(es) disponible(s) de este recurso.`
+1474:             });
+1475:         }
+1476: 
+1477:         // Este registro representa la solicitud/asociaciÃƒÂ³n a la asistencia;
+1478:         // NO crea una unidad ni modifica la cantidad del inventario.
+1479:         const requestResult = await client.query(`
+1480:             INSERT INTO asistencias.conductor_kit_recursos_adicionales
+1481:                 (asistencia_id, conductor_id, tecnico_id,
+1482:                  nombre_recurso, cantidad_solicitada, cantidad_reservada, estado)
+1483:             VALUES ($1, $2, $3, $4, $5, $5, 'REGISTRADO')
+1484:             RETURNING id, nombre_recurso, cantidad_solicitada
+1485:         `, [
+1486:             id,
+1487:             assistance.conductor_id,
+1488:             req.user.id,
+1489:             resourceName,
+1490:             quantity
+1491:         ]);
+1492: 
+1493:         const resourceRequest = requestResult.rows[0];
+1494: 
+1495:         // El prÃƒÂ©stamo se vincula a la unidad_id que ya existÃƒÂ­a en el inventario.
+1496:         for (const unit of unitsResult.rows) {
+1497:             const loanResult = await client.query(`
+1498:                 INSERT INTO asistencias.conductor_kit_prestamos (
+1499:                     unidad_id,
+1500:                     asistencia_id,
+1501:                     tecnico_id,
+1502:                     recurso_adicional_id,
+1503:                     estado
+1504:                 )
+1505:                 VALUES ($1, $2, $3, $4, 'ACTIVO')
+1506:                 RETURNING id
+1507:             `, [unit.id, id, req.user.id, resourceRequest.id]);
+1508: 
+1509:             await client.query(`
+1510:                 UPDATE asistencias.conductor_kit_unidades
+1511:                 SET estado = 'OCUPADA',
+1512:                     actualizado_at = now()
+1513:                 WHERE id = $1
+1514:             `, [unit.id]);
+1515: 
+1516:             await client.query(`
+1517:                 INSERT INTO asistencias.conductor_kit_historial (
+1518:                     conductor_id,
+1519:                     unidad_id,
+1520:                     prestamo_id,
+1521:                     asistencia_id,
+1522:                     actor_usuario_app_id,
+1523:                     accion,
+1524:                     detalle
+1525:                 )
+1526:                 VALUES ($1, $2, $3, $4, $5,
+1527:                         'RECURSO_ADICIONAL_OCUPADO', $6::jsonb)
+1528:             `, [
+1529:                 assistance.conductor_id,
+1530:                 unit.id,
+1531:                 loanResult.rows[0].id,
+1532:                 id,
+1533:                 req.user.id,
+1534:                 JSON.stringify({
+1535:                     recurso_adicional_id: resourceRequest.id,
+1536:                     nombre_recurso: resourceRequest.nombre_recurso,
+1537:                     numero_unidad: unit.numero_unidad,
+1538:                     origen: 'SOLICITUD_TECNICO'
+1539:                 })
+1540:             ]);
+1541:         }
+1542: 
+1543:         await client.query('COMMIT');
+1544: 
+1545:         return reply.code(201).send({
+1546:             resourceRequest: {
+1547:                 id: resourceRequest.id,
+1548:                 resourceName: resourceRequest.nombre_recurso,
+1549:                 status: 'OCUPADO',
+1550:                 quantityRequested: quantity,
+1551:                 quantityReserved: unitsResult.rows.length,
+1552:                 units: unitsResult.rows.map(unit => ({
+1553:                     unitId: unit.id,
+1554:                     unitNumber: unit.numero_unidad
+1555:                 }))
+1556:             }
+1557:         });
+1558:     }
+1559:     catch (error) {
+1560:         await client.query('ROLLBACK');
+1561:         req.log.error(error);
+1562:         throw error;
+1563:     }
+1564:     finally {
+1565:         client.release();
+1566:     }
+
+==================================================
+CAMBIO ESTADO ASISTENCIA
+LINEAS 1560 A 1645
+==================================================
+1561:         req.log.error(error);
+1562:         throw error;
+1563:     }
+1564:     finally {
+1565:         client.release();
+1566:     }
+1567: });
+1568: app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+1569:     const id = req.params.id, n = String(req.body?.status || '');
+1570:     const allowed = ['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'];
+1571:     if (!allowed.includes(n))
+1572:         return reply.code(400).send({ error: 'ESTADO_INVALIDO' });
+1573:     const c = await pool.connect();
+1574:     try {
+1575:         await c.query('BEGIN');
+1576:         const a = (await c.query('SELECT * FROM asistencias.asistencias WHERE id=$1 FOR UPDATE', [id])).rows[0];
+1577:         if (!a) {
+1578:             await c.query('ROLLBACK');
+1579:             return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' });
+1580:         }
+1581:         const ok = (req.user.rol === 'ADMIN' && sameId(a.sede_id, req.user.sedeId)) ||
+1582:             (req.user.rol === 'CONDUCTOR' && sameId(a.conductor_id, req.user.id)) ||
+1583:             (req.user.rol === 'TECNICO' && sameId(a.tecnico_id, req.user.id)) ||
+1584:             (req.user.rol === 'GESTOR' && sameId(a.sede_id, req.user.sedeId));
+1585:         if (!ok) {
+1586:             await c.query('ROLLBACK');
+1587:             return reply.code(403).send({ error: 'NO_AUTORIZADO' });
+1588:         }
+1589:         if (!STATUS_FLOW[a.estado]?.includes(n)) {
+1590:             await c.query('ROLLBACK');
+1591:             return reply.code(409).send({ error: 'TRANSICION_ESTADO_NO_PERMITIDA', estadoActual: a.estado, estadoSolicitado: n });
+1592:         }
+1593:         if (req.user.rol === 'TECNICO' && !['CANCELADA', 'COMPLETADA'].includes(n)) {
+1594:             await c.query('ROLLBACK');
+1595:             return reply.code(403).send({ error: 'TECNICO_SOLO_PUEDE_CANCELAR_O_COMPLETAR' });
+1596:         }
+1597:         if (req.user.rol === 'CONDUCTOR' && !['ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'].includes(n)) {
+1598:             await c.query('ROLLBACK');
+1599:             return reply.code(403).send({ error: 'ESTADO_NO_PERMITIDO_AL_CONDUCTOR' });
+1600:         }
+1601:         if (n === 'EN_CAMINO' && a.estado !== 'EN_CAMINO') {
+1602:             const actorPanelId = req.user.authSource === 'USUARIOS_PANEL' ? req.user.id : null;
+1603:             const actorAppId = req.user.authSource === 'USUARIOS' ? req.user.id : null;
+1604:             await reservarKitRecursoPrincipalAlEntrarEnCamino(
+1605:                 c, id, a.conductor_id, actorPanelId, actorAppId
+1606:             );
+1607:             await reservarKitAdicionalAlEntrarEnCamino(
+1608:                 c, id, a.conductor_id, actorPanelId, actorAppId
+1609:             );
+1610:         }
+1611:         const r = await c.query(`UPDATE asistencias.asistencias SET estado=$2::varchar,
+1612:       aceptada_at=CASE WHEN $2::varchar IN('ACCEPTED','ASIGNADA') AND aceptada_at IS NULL THEN now() ELSE aceptada_at END,
+1613:       en_camino_at=CASE WHEN $2::varchar='EN_CAMINO' AND en_camino_at IS NULL THEN now() ELSE en_camino_at END,
+1614:       en_asistencia_at=CASE WHEN $2::varchar='EN_ASISTENCIA' AND en_asistencia_at IS NULL THEN now() ELSE en_asistencia_at END,
+1615:       completada_at=CASE WHEN $2::varchar='COMPLETADA' AND completada_at IS NULL THEN now() ELSE completada_at END,
+1616:       cancelada_at=CASE WHEN $2::varchar='CANCELADA' AND cancelada_at IS NULL THEN now() ELSE cancelada_at END,
+1617:       updated_at=now() WHERE id=$1 RETURNING *`, [id, n]);
+1618:         if (n === 'COMPLETADA' || n === 'CANCELADA') {
+1619:             await c.query(`UPDATE asistencias.asistencia_asignaciones SET activo=false,finalizado_at=now(),updated_at=now()
+1620:         WHERE asistencia_id=$1 AND activo=true`, [id]);
+1621:         }
+1622:         await c.query(`INSERT INTO asistencias.historial_asistencias
+1623:       (asistencia_id,usuario_id,accion,estado_anterior,estado_nuevo,detalle)
+1624:       VALUES($1,$2,$3,$4,$5,$6::jsonb)`, [id, req.user.id, `CAMBIO_ESTADO_${n}`, a.estado, n, JSON.stringify({ source: 'api' })]);
+1625: 
+1626:         if (n === 'COMPLETADA' || n === 'CANCELADA') {
+1627:             await liberarPrestamosKitAsistencia(
+1628:                 c,
+1629:                 id,
+1630:                 n,
+1631:                 req.user.authSource === 'USUARIOS_PANEL' ? req.user.id : null,
+1632:                 req.user.authSource === 'USUARIOS' ? req.user.id : null,
+1633:                 true
+1634:             );
+1635:         }
+1636: 
+1637:         // GPS_MARCADOR_RETIRADO_AL_CANCELAR
+1638:         if (n === 'CANCELADA') {
+1639:             await c.query(`
+1640:             UPDATE asistencias.marcadores_escalera_no_localizada
+1641:             SET activo=false, updated_at=now()
+1642:             WHERE asistencia_id=$1 AND activo=true
+1643:         `, [id]);
+1644:         }
+1645: 
+1646:         await c.query('COMMIT');
+
+==================================================
+SEGUNDO FLUJO DE RESERVA
+LINEAS 1880 A 1935
+==================================================
+1881: 
+1882:     const c = await pool.connect();
+1883: 
+1884:     try {
+1885:         await c.query('BEGIN');
+1886: 
+1887:         const old = (await c.query(
+1888:             'SELECT * FROM asistencias.asistencias WHERE id=$1 FOR UPDATE',
+1889:             [id]
+1890:         )).rows[0];
+1891: 
+1892:         if (!old || !sameId(old.conductor_id, req.user.id)) {
+1893:             await c.query('ROLLBACK');
+1894:             return reply.code(403).send({ error: 'NO_AUTORIZADO' });
+1895:         }
+1896: 
+1897:         if (!STATUS_FLOW[old.estado]?.includes(n)) {
+1898:             await c.query('ROLLBACK');
+1899:             return reply.code(409).send({
+1900:                 error: 'TRANSICION_ESTADO_NO_PERMITIDA',
+1901:                 estadoActual: old.estado,
+1902:                 estadoSolicitado: n
+1903:             });
+1904:         }
+1905: 
+1906:         if (n === 'EN_CAMINO' && old.estado !== 'EN_CAMINO') {
+1907:             await reservarKitRecursoPrincipalAlEntrarEnCamino(
+1908:                 c, id, old.conductor_id, null, req.user.id
+1909:             );
+1910:             await reservarKitAdicionalAlEntrarEnCamino(
+1911:                 c, id, old.conductor_id, null, req.user.id
+1912:             );
+1913:         }
+1914:         const r = await c.query(`
+1915:             UPDATE asistencias.asistencias
+1916:             SET estado = $2::varchar,
+1917:                 aceptada_at = CASE
+1918:                     WHEN $2::varchar IN ('ACCEPTED', 'ASIGNADA') AND aceptada_at IS NULL
+1919:                     THEN now() ELSE aceptada_at END,
+1920:                 en_camino_at = CASE
+1921:                     WHEN $2::varchar = 'EN_CAMINO' AND en_camino_at IS NULL
+1922:                     THEN now() ELSE en_camino_at END,
+1923:                 en_asistencia_at = CASE
+1924:                     WHEN $2::varchar = 'EN_ASISTENCIA' AND en_asistencia_at IS NULL
+1925:                     THEN now() ELSE en_asistencia_at END,
+1926:                 completada_at = CASE
+1927:                     WHEN $2::varchar = 'COMPLETADA' AND completada_at IS NULL
+1928:                     THEN now() ELSE completada_at END,
+1929:                 cancelada_at = CASE
+1930:                     WHEN $2::varchar = 'CANCELADA' AND cancelada_at IS NULL
+1931:                     THEN now() ELSE cancelada_at END,
+1932:                 updated_at = now()
+1933:             WHERE id = $1
+1934:             RETURNING *
+1935:         `, [id, n]);
+1936: 
+
+==================================================
+LIBERACION INDIVIDUAL
+LINEAS 2595 A 2685
+==================================================
+2596:         LIMIT 1
+2597:     `, [conductorId, u.sedeId == null ? null : u.sedeId]);
+2598:     if (!rows.length) {
+2599:         reply.code(404).send({ error: 'CONDUCTOR_NO_ENCONTRADO_O_FUERA_DE_SEDE' });
+2600:         return false;
+2601:     }
+2602:     return true;
+2603: }
+2604: // RECOGIDA FISICA KIT: flujo separado del cierre normal de prÃ©stamos.
+2605: // Una unidad permanece OCUPADA hasta que el conductor confirma su recepciÃ³n.
+2606: app.post('/api/technician/kit/units/:unitId/release', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+2607:     if (String(req.user?.rol || '').toUpperCase() !== 'TECNICO' || req.user?.authSource !== 'USUARIOS')
+2608:         return reply.code(403).send({ error: 'SOLO_TECNICO_AUTORIZADO' });
+2609: 
+2610:     const unitId = Number((req.params as any).unitId);
+2611:     const b = req.body as any;
+2612:     const assistanceId = String(b?.assistance_id || b?.assistanceId || '');
+2613:     const lat = Number(b?.latitude ?? b?.latitud);
+2614:     const lon = Number(b?.longitude ?? b?.longitud);
+2615:     const accuracy = b?.accuracy_m == null ? null : Number(b.accuracy_m);
+2616:     if (!Number.isSafeInteger(unitId) || unitId <= 0 || !assistanceId ||
+2617:         !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+2618:         !Number.isFinite(lon) || lon < -180 || lon > 180 ||
+2619:         (accuracy != null && (!Number.isFinite(accuracy) || accuracy < 0)))
+2620:         return reply.code(400).send({ error: 'DATOS_LIBERACION_KIT_INVALIDOS' });
+2621: 
+2622:     const c = await pool.connect();
+2623:     try {
+2624:         await c.query('BEGIN');
+2625:         const assistance = (await c.query(`
+2626:             SELECT id, tecnico_id, conductor_id, estado
+2627:             FROM asistencias.asistencias
+2628:             WHERE id=$1 FOR UPDATE
+2629:         `, [assistanceId])).rows[0];
+2630:         if (!assistance || !sameId(assistance.tecnico_id, req.user.id)) {
+2631:             await c.query('ROLLBACK');
+2632:             return reply.code(403).send({ error: 'ASISTENCIA_NO_AUTORIZADA' });
+2633:         }
+2634:         if (!['EN_CAMINO','EN_ASISTENCIA'].includes(String(assistance.estado).toUpperCase())) {
+2635:             await c.query('ROLLBACK');
+2636:             return reply.code(409).send({ error: 'ASISTENCIA_NO_ACTIVA_PARA_LIBERAR_RECURSO' });
+2637:         }
+2638:         const loan = (await c.query(`
+2639:             SELECT p.id AS prestamo_id,p.unidad_id,p.asistencia_id,p.tecnico_id,
+2640:                    u.estado AS unidad_estado,i.conductor_id,i.nombre AS herramienta,u.numero_unidad
+2641:             FROM asistencias.conductor_kit_prestamos p
+2642:             JOIN asistencias.conductor_kit_unidades u ON u.id=p.unidad_id
+2643:             JOIN asistencias.conductor_kit_items i ON i.id=u.item_id
+2644:             WHERE p.unidad_id=$1 AND p.asistencia_id=$2 AND p.tecnico_id=$3 AND p.estado='ACTIVO'
+2645:             FOR UPDATE OF p,u
+2646:         `, [unitId, assistanceId, req.user.id])).rows[0];
+2647:         if (!loan || loan.unidad_estado !== 'OCUPADA') {
+2648:             await c.query('ROLLBACK');
+2649:             return reply.code(409).send({ error: 'UNIDAD_NO_ASIGNADA_O_NO_OCUPADA' });
+2650:         }
+2651:         const existing = (await c.query(`
+2652:             SELECT id,estado FROM asistencias.conductor_kit_recogidas
+2653:             WHERE prestamo_id=$1 AND estado <> 'RECOGIDA' LIMIT 1 FOR UPDATE
+2654:         `, [loan.prestamo_id])).rows[0];
+2655:         if (existing) {
+2656:             await c.query('ROLLBACK');
+2657:             return reply.code(409).send({ error: 'RECOGIDA_YA_REGISTRADA', recogida: existing });
+2658:         }
+2659:         const task = (await c.query(`
+2660:             INSERT INTO asistencias.conductor_kit_recogidas
+2661:                 (prestamo_id,unidad_id,asistencia_id,tecnico_id,conductor_origen_id,
+2662:                  conductor_recogida_id,estado,gps_liberacion_lat,gps_liberacion_lon,gps_liberacion_precision_m,
+2663:                  liberado_at,asignado_at,asignado_por_app_id,actualizado_at)
+2664:             VALUES ($1,$2,$3,$4,$5,$5,'PENDIENTE',$6,$7,$8,now(),now(),$9,now())
+2665:             RETURNING id,estado,liberado_at,conductor_recogida_id
+2666:         `, [loan.prestamo_id, unitId, assistanceId, req.user.id, loan.conductor_id, lat, lon, accuracy, req.user.id])).rows[0];
+2667: 
+2668:         await c.query(`
+2669:             INSERT INTO asistencias.conductor_kit_historial
+2670:                 (conductor_id,unidad_id,prestamo_id,asistencia_id,actor_usuario_app_id,accion,detalle)
+2671:             VALUES ($1,$2,$3,$4,$5,'LIBERACION_PENDIENTE_RECOGIDA',$6::jsonb)
+2672:         `, [loan.conductor_id, unitId, loan.prestamo_id, assistanceId, req.user.id,
+2673:             JSON.stringify({ recogida_id: task.id, herramienta: loan.herramienta,
+2674:                 numero_unidad: loan.numero_unidad, latitude: lat, longitude: lon,
+2675:                 accuracy_m: accuracy })]);
+2676:         await c.query('COMMIT');
+2677:         publishRealtime('kit-pickup', req.user.sedeId);
+2678:         return { ok: true, recogida: task, unidad: { id: unitId, herramienta: loan.herramienta, numero_unidad: loan.numero_unidad }, unidad_sigue_ocupada: true };
+2679:     } catch (e) {
+2680:         await c.query('ROLLBACK');
+2681:         throw e;
+2682:     } finally { c.release(); }
+2683: });
+2684: 
+2685: app.get('/api/admin/kit/recogidas', { preHandler: auth }, async (req, reply) => {
+2686:     if (!await requireKitAdmin(req, reply)) return;
+
+==================================================
+LECTURA KIT ADMINISTRATIVO
+LINEAS 2820 A 2910
+==================================================
+2821:                 a.estado AS asistencia_estado,
+2822:                 a.direccion_tecnico AS asistencia_direccion
+2823:             FROM asistencias.conductor_kit_items i
+2824:             INNER JOIN asistencias.conductor_kit_unidades u ON u.item_id=i.id
+2825:             LEFT JOIN asistencias.usuarios c ON c.id=i.conductor_id
+2826:             LEFT JOIN LATERAL (
+2827:                 SELECT pr.id, pr.asistencia_id, pr.tecnico_id
+2828:                 FROM asistencias.conductor_kit_prestamos pr
+2829:                 WHERE pr.unidad_id=u.id AND pr.estado='ACTIVO'
+2830:                 ORDER BY pr.id DESC
+2831:                 LIMIT 1
+2832:             ) p ON true
+2833:             LEFT JOIN asistencias.usuarios t ON t.id=p.tecnico_id
+2834:             LEFT JOIN asistencias.asistencias a ON a.id=p.asistencia_id
+2835:             WHERE i.conductor_id=$1
+2836:               AND u.estado <> 'INACTIVA'
+2837:             ORDER BY i.nombre, u.numero_unidad, u.id
+2838:         `, [conductorId]);
+2839: 
+2840:         // Recursos adicionales solicitados desde la APK + recursos de texto libre
+2841:         // escritos en la asistencia principal. Esta consulta es de solo lectura:
+2842:         // no modifica estados ni participa en el flujo de EN_CAMINO.
+2843:         const adicionalesPromise = pool.query(`
+2844:             SELECT
+2845:                 x.id AS asignacion_id,
+2846:                 x.recurso_adicional_id,
+2847:                 x.asistencia_id,
+2848:                 x.nombre_recurso AS herramienta,
+2849:                 x.cantidad,
+2850:                 x.estado AS asignacion_estado,
+2851:                 x.tecnico_id,
+2852:                 t.nombre_completo AS tecnico_nombre,
+2853:                 a.estado AS asistencia_estado,
+2854:                 a.direccion_tecnico AS asistencia_direccion,
+2855:                 x.creado_at
+2856:             FROM asistencias.conductor_kit_recursos_adicionales_asignaciones x
+2857:             LEFT JOIN asistencias.usuarios t ON t.id = x.tecnico_id
+2858:             LEFT JOIN asistencias.asistencias a ON a.id = x.asistencia_id
+2859:             WHERE x.conductor_id = $1
+2860:               AND x.estado = 'ACTIVO'
+2861: 
+2862:             UNION ALL
+2863: 
+2864:             SELECT
+2865:                 NULL::bigint AS asignacion_id,
+2866:                 NULL::bigint AS recurso_adicional_id,
+2867:                 a.id AS asistencia_id,
+2868:                 btrim(a.recurso_otro) AS herramienta,
+2869:                 1::integer AS cantidad,
+2870:                 'ACTIVO'::varchar AS asignacion_estado,
+2871:                 a.tecnico_id,
+2872:                 t.nombre_completo AS tecnico_nombre,
+2873:                 a.estado AS asistencia_estado,
+2874:                 a.direccion_tecnico AS asistencia_direccion,
+2875:                 a.created_at AS creado_at
+2876:             FROM asistencias.asistencias a
+2877:             LEFT JOIN asistencias.usuarios t ON t.id = a.tecnico_id
+2878:             WHERE a.conductor_id = $1
+2879:               AND a.estado IN ('EN_CAMINO', 'EN_ASISTENCIA')
+2880:               AND a.recurso_otro IS NOT NULL
+2881:               AND btrim(a.recurso_otro) <> ''
+2882:               AND NOT EXISTS (
+2883:                   SELECT 1
+2884:                   FROM asistencias.conductor_kit_recursos_adicionales_asignaciones x
+2885:                   WHERE x.asistencia_id = a.id
+2886:                     AND x.estado = 'ACTIVO'
+2887:                     AND upper(btrim(x.nombre_recurso)) = upper(btrim(a.recurso_otro))
+2888:               )
+2889:             ORDER BY creado_at, asistencia_id
+2890:         `, [conductorId]);
+2891:         const [result, unidades, adicionales] = await Promise.all([
+2892:             resultPromise,
+2893:             unidadesPromise,
+2894:             adicionalesPromise
+2895:         ]);
+2896:         /* KIT_CARGA_PARALELA_V1 */
+2897: 
+2898:         return {
+2899:             conductor_id: conductorId,
+2900:             elementos: result.rows,
+2901:             unidades: unidades.rows,
+2902:             adicionales: adicionales.rows
+2903:         };
+2904:     } catch (e) {
+2905:         req.log.error(e);
+2906:         return reply.code(500).send({ error: 'ERROR_CONSULTANDO_KIT' });
+2907:     } finally { /* No se reserva un cliente: las consultas usan pool.query. */ }
+2908: });
+2909: 
+2910: app.post('/api/admin/kit/recursos-adicionales/:id/devolver', { preHandler: auth }, async (req, reply) => {
+2911:     if (!await requireKitAdmin(req, reply)) return;
