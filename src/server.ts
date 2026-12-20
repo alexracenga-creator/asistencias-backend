@@ -3526,18 +3526,22 @@ app.post('/api/usuarios', { preHandler: auth }, async (req, reply) => {
                 return reply.code(409).send({ error: 'CEDULA_YA_EXISTE' });
             }
 
+            const passwordHash = await bcrypt.hash(password, 10);
+
             const reactivados = await client.query(`
                 UPDATE asistencias.usuarios
                 SET nombre_completo = $1,
                     telefono = $2,
                     rol_id = $3,
                     sede_id = $4,
+                    password_hash = $5,
+                    debe_cambiar_password = TRUE,
                     activo = TRUE,
                     updated_at = NOW()
-                WHERE id = $5 AND activo = FALSE
+                WHERE id = $6 AND activo = FALSE
                 RETURNING id, cedula, nombre_completo, telefono, rol_id,
                           sede_id, activo, created_at, updated_at
-            `, [nombre, telefono, rolId, sedeId, existente.id]);
+            `, [nombre, telefono, rolId, sedeId, passwordHash, existente.id]);
 
             if (!reactivados.rows.length) {
                 await client.query('ROLLBACK');
