@@ -4541,6 +4541,40 @@ app.get('/api/reports/export.xlsx', { preHandler: auth }, async (req: any, reply
 });
 // FIN GET_REPORTS_IMPLEMENTATION_V1
 
+// CONTROL INDEPENDIENTE DE VERSIONES DE LAS APK TECNICO Y CONDUCTOR.
+// Se configura mediante variables de entorno en Railway; no requiere cambios en la base de datos.
+app.get('/api/app-updates/:app', async (req: any, reply: any) => {
+    const appKey = String(req.params?.app || '').trim().toLowerCase();
+    const config = appKey === 'tecnico'
+        ? { min: process.env.TECH_MIN_VERSION_CODE, latest: process.env.TECH_LATEST_VERSION_CODE, name: process.env.TECH_LATEST_VERSION_NAME, url: process.env.TECH_APK_URL, required: process.env.TECH_UPDATE_REQUIRED }
+        : appKey === 'conductor'
+            ? { min: process.env.DRIVER_MIN_VERSION_CODE, latest: process.env.DRIVER_LATEST_VERSION_CODE, name: process.env.DRIVER_LATEST_VERSION_NAME, url: process.env.DRIVER_APK_URL, required: process.env.DRIVER_UPDATE_REQUIRED }
+            : null;
+    if (!config) return reply.code(404).send({ error: 'APLICACION_NO_RECONOCIDA' });
+
+    const minimumVersionCode = Math.max(1, Number(config.min || (appKey === 'tecnico' ? 17 : 5)) || 1);
+    const latestVersionCode = Math.max(minimumVersionCode, Number(config.latest || minimumVersionCode) || minimumVersionCode);
+    const latestVersionName = String(config.name || (appKey === 'tecnico' ? '1.0' : '1.4-llegada-gps-automatica'));
+    const apkUrl = String(config.url || '').trim();
+    const updateRequired = String(config.required || 'true').toLowerCase() !== 'false';
+    const installedVersionCode = Math.max(0, Number(req.query?.versionCode) || 0);
+    const updateAvailable = installedVersionCode < latestVersionCode;
+    const blocked = updateRequired && installedVersionCode < minimumVersionCode;
+
+    return reply.header('Cache-Control', 'no-store').send({
+        app: appKey,
+        installedVersionCode,
+        minimumVersionCode,
+        latestVersionCode,
+        latestVersionName,
+        apkUrl,
+        updateAvailable,
+        updateRequired: blocked,
+        blocked,
+        message: blocked ? 'Debes instalar la nueva versión para continuar.' : 'La aplicación está actualizada.'
+    });
+});
+
 app.setErrorHandler((e, _r, reply) => {
     const error = e as Error & { statusCode?: number; code?: string };
     app.log.error({ statusCode: error.statusCode, code: error.code }, 'Error interno');
