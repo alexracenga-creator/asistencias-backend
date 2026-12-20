@@ -53,6 +53,32 @@ await app.register(rateLimit, {
     max: 20,
     timeWindow: '15 minutes'
 });
+// Cache de validación de sesión de muy corta duración. Evita repetir la misma
+// consulta de cuenta en cada endpoint sin dejar cambios de permisos obsoletos
+// durante más de 3 segundos.
+const AUTH_CACHE_TTL_MS = 3000;
+const authValidationCache = new Map<string, { expiresAt: number; value: any }>();
+const authValidationPending = new Map<string, Promise<any>>();
+async function getCachedAuthValue(key: string, loader: () => Promise<any>) {
+    const now = Date.now();
+    const cached = authValidationCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.value;
+    if (cached) authValidationCache.delete(key);
+    const pending = authValidationPending.get(key);
+    if (pending) return pending;
+    const promise = loader().then(value => {
+        authValidationCache.set(key, { expiresAt: Date.now() + AUTH_CACHE_TTL_MS, value });
+        if (authValidationCache.size > 2000) {
+            const current = Date.now();
+            for (const [cacheKey, entry] of authValidationCache) {
+                if (entry.expiresAt <= current) authValidationCache.delete(cacheKey);
+            }
+        }
+        return value;
+    }).finally(() => authValidationPending.delete(key));
+    authValidationPending.set(key, promise);
+    return promise;
+}
 async function auth(req, reply) {
     try {
         await req.jwtVerify();
@@ -73,14 +99,14 @@ async function auth(req, reply) {
             return reply.code(401).send({ error: 'SESION_NO_VALIDA' });
         }
 
-        account = (await q(
+        account = await getCachedAuthValue(`panel:${tokenUser.id}`, async () => (await q(
             `SELECT u.id,u.usuario,u.rol,u.sede_id,u.activo,
                     s.activa AS sede_activa
              FROM asistencias.usuarios_panel u
              LEFT JOIN asistencias.sedes s ON s.id=u.sede_id
              WHERE u.id=$1 LIMIT 1`,
             [tokenUser.id]
-        ))[0];
+        ))[0] ?? null);
 
         if (!account || !account.activo ||
             String(account.rol).toUpperCase() !== String(tokenUser.rol).toUpperCase() ||
@@ -91,14 +117,14 @@ async function auth(req, reply) {
         }
 
     } else if (tokenUser.authSource === 'USUARIOS') {
-        account = (await q(
+        account = await getCachedAuthValue(`user:${tokenUser.id}`, async () => (await q(
             `SELECT u.id,u.cedula,u.activo,u.debe_cambiar_password,r.codigo AS rol,u.sede_id
              FROM asistencias.usuarios u
              JOIN asistencias.roles r ON r.id=u.rol_id AND r.activo=TRUE
              JOIN asistencias.sedes s ON s.id=u.sede_id AND s.activa=TRUE
              WHERE u.id=$1 LIMIT 1`,
             [tokenUser.id]
-        ))[0];
+        ))[0] ?? null);
 
         if (!account || !account.activo ||
             String(account.rol).toUpperCase() !== String(tokenUser.rol).toUpperCase() ||
@@ -368,14 +394,16 @@ app.addHook('onResponse', async (req: any, reply: any) => {
 });
 async function isGlobalPanelAdmin(user) {
     if (!user || user.scope !== 'PANEL' || !user.id) return false;
-    const rows = await q(`
-      SELECT 1
-      FROM asistencias.usuarios_panel u
-      JOIN asistencias.administradores_globales ag ON ag.usuario_panel_id = u.id
-      WHERE u.id = $1 AND u.activo = TRUE AND u.rol = 'ADMIN' AND ag.activo = TRUE
-      LIMIT 1
-    `, [user.id]);
-    return rows.length > 0;
+    return !!(await getCachedAuthValue(`global-admin:${user.id}`, async () => {
+        const rows = await q(`
+          SELECT 1
+          FROM asistencias.usuarios_panel u
+          JOIN asistencias.administradores_globales ag ON ag.usuario_panel_id = u.id
+          WHERE u.id = $1 AND u.activo = TRUE AND u.rol = 'ADMIN' AND ag.activo = TRUE
+          LIMIT 1
+        `, [user.id]);
+        return rows.length > 0;
+    }));
 }
 async function blockGlobalPanelAdmin(req, reply) {
     if (await isGlobalPanelAdmin(req.user)) {
