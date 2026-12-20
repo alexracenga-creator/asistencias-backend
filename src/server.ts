@@ -1966,7 +1966,7 @@ app.post('/api/driver/route', { preHandler: auth }, async (req, reply) => {
                 ruta_activa = true,
                 ruta_fecha = (now() AT TIME ZONE 'America/Bogota')::date,
                 updated_at = now()
-            RETURNING ruta_activa AS route_active, ruta_fecha AS route_date
+            RETURNING ruta_activa AS route_active, ruta_fecha::text AS route_date
         `, [req.user.id]);
     } else {
         result = await q(`
@@ -1975,7 +1975,7 @@ app.post('/api/driver/route', { preHandler: auth }, async (req, reply) => {
                 ruta_fecha = NULL,
                 updated_at = now()
             WHERE conductor_id = $1
-            RETURNING ruta_activa AS route_active, ruta_fecha AS route_date
+            RETURNING ruta_activa AS route_active, ruta_fecha::text AS route_date
         `, [req.user.id]);
     }
 
@@ -2360,7 +2360,7 @@ app.get('/api/locations/drivers/technician', { preHandler: auth }, async (req, r
         WHERE x.conductor_id=c.id
           AND x.estado IN ('ASIGNADA','ACCEPTED','EN_CAMINO','EN_ASISTENCIA') AND (COALESCE(x.solicitada_at,x.created_at) AT TIME ZONE 'America/Bogota')::date = (now() AT TIME ZONE 'America/Bogota')::date) AS total_asistencias_activas,
       COALESCE(ec.ruta_activa AND ec.ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date,false) AS route_active,
-      ec.ruta_fecha AS route_date,
+      ec.ruta_fecha::text AS route_date,
       ac.tipo AS actividad_tipo,
       ac.descripcion AS actividad_descripcion,
       ac.observacion AS actividad_observacion,
@@ -2489,7 +2489,7 @@ app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, repl
           ELSE NULL
         END) AS actividad,
       COALESCE(ec.ruta_activa AND ec.ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date,false) AS route_active,
-      ec.ruta_fecha AS route_date,
+      ec.ruta_fecha::text AS route_date,
       ec.actualizado_at AS estado_actualizado_at,ec.finalizado_at,
       COALESCE((
         SELECT json_agg(json_build_object(
@@ -2592,7 +2592,7 @@ app.post('/api/driver/route/admin', { preHandler: auth }, async (req, reply) => 
                 ruta_activa = true,
                 ruta_fecha = (now() AT TIME ZONE 'America/Bogota')::date,
                 updated_at = now()
-            RETURNING ruta_activa AS route_active, ruta_fecha AS route_date
+            RETURNING ruta_activa AS route_active, ruta_fecha::text AS route_date
         `, [conductorId]);
     } else {
         result = await q(`
@@ -2601,7 +2601,7 @@ app.post('/api/driver/route/admin', { preHandler: auth }, async (req, reply) => 
                 ruta_fecha = NULL,
                 updated_at = now()
             WHERE conductor_id = $1
-            RETURNING ruta_activa AS route_active, ruta_fecha AS route_date
+            RETURNING ruta_activa AS route_active, ruta_fecha::text AS route_date
         `, [conductorId]);
     }
 
