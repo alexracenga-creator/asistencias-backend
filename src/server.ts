@@ -1584,6 +1584,22 @@ app.post('/api/assistances/:id/kit/resources', { preHandler: [auth, blockGlobalP
 
         const resourceRequest = requestResult.rows[0];
 
+        // El panel consulta esta tabla para mostrar recursos adicionales activos.
+        // Se registra una asignación por solicitud con la cantidad total reservada.
+        await client.query(`
+            INSERT INTO asistencias.conductor_kit_recursos_adicionales_asignaciones
+                (recurso_adicional_id, asistencia_id, conductor_id, tecnico_id,
+                 nombre_recurso, cantidad, estado)
+            VALUES ($1, $2, $3, $4, $5, $6, 'ACTIVO')
+        `, [
+            resourceRequest.id,
+            id,
+            assistance.conductor_id,
+            req.user.id,
+            resourceRequest.nombre_recurso,
+            unitsResult.rows.length
+        ]);
+
         // El prÃ©stamo se vincula a la unidad_id que ya existÃ­a en el inventario.
         for (const unit of unitsResult.rows) {
             const loanResult = await client.query(`
