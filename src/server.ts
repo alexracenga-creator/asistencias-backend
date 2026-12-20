@@ -2997,7 +2997,6 @@ app.get('/api/admin/kit/conductores/:id', { preHandler: auth }, async (req, repl
             LEFT JOIN asistencias.usuarios t ON t.id = x.tecnico_id
             LEFT JOIN asistencias.asistencias a ON a.id = x.asistencia_id
             WHERE x.conductor_id = $1
-              AND x.estado = 'ACTIVO'
 
             UNION ALL
 
