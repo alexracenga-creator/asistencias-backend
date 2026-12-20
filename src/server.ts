@@ -1710,7 +1710,11 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
             SELECT r.id, r.nombre_recurso
             FROM asistencias.conductor_kit_recursos_adicionales r
             INNER JOIN asistencias.conductor_kit_recursos_adicionales_asignaciones a ON a.recurso_adicional_id=r.id
-            WHERE r.asistencia_id=$1 AND r.tecnico_id=$2 AND r.estado='REGISTRADO' AND a.estado IN ('ACTIVO','PENDIENTE')
+            WHERE r.asistencia_id=$1
+              AND r.tecnico_id=$2
+              AND upper(r.nombre_recurso) LIKE '%ESCALERA%'
+              AND COALESCE(upper(r.estado),'') NOT IN ('CANCELADO','CANCELADA','DEVUELTO','DEVUELTA')
+              AND COALESCE(upper(a.estado),'') NOT IN ('CANCELADO','CANCELADA','DEVUELTO','DEVUELTA')
             ORDER BY r.id DESC LIMIT 1 FOR UPDATE OF r
         `, [id, req.user.id])).rows[0];
         if (!request) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'SOLICITUD_ESCALERA_ACTIVA_NO_ENCONTRADA' }); }
@@ -1730,7 +1734,8 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
             UPDATE asistencias.conductor_kit_recursos_adicionales_asignaciones
             SET estado='CANCELADO', devuelto_at=COALESCE(devuelto_at,now()),
                 motivo_devolucion='CANCELADA_POR_TECNICO', actualizado_at=now()
-            WHERE recurso_adicional_id=$1 AND asistencia_id=$2 AND estado='ACTIVO'
+            WHERE recurso_adicional_id=$1 AND asistencia_id=$2
+              AND COALESCE(upper(estado),'') NOT IN ('CANCELADO','CANCELADA','DEVUELTO','DEVUELTA')
         `, [request.id,id]);
         await client.query(`
             UPDATE asistencias.conductor_kit_recursos_adicionales
