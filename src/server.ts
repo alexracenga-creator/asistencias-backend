@@ -3467,8 +3467,8 @@ app.post('/api/usuarios', { preHandler: auth }, async (req, reply) => {
     const rolId = Number(body.rol_id);
     const sedeId = Number(globalAdmin ? body.sede_id : user.sedeId);
 
-    if (!cedula || !nombre || !telefono || !password)
-        return reply.code(400).send({ error: 'CEDULA_NOMBRE_TELEFONO_Y_PASSWORD_OBLIGATORIOS' });
+    if (!cedula || !nombre || !password)
+        return reply.code(400).send({ error: 'CEDULA_NOMBRE_Y_PASSWORD_OBLIGATORIOS' });
 
     if (![1, 3, 4].includes(rolId))
         return reply.code(400).send({ error: 'ROL_INVALIDO' });
@@ -3488,6 +3488,8 @@ app.post('/api/usuarios', { preHandler: auth }, async (req, reply) => {
         return reply.code(400).send({ error: 'ROL_INACTIVO_O_INVALIDO' });
 
     const rolCodigo = String(rolesActivos[0].codigo || '').trim().toUpperCase();
+    if (['TECNICO', 'CONDUCTOR'].includes(rolCodigo) && !telefono)
+        return reply.code(400).send({ error: 'TELEFONO_OBLIGATORIO_PARA_TECNICO_Y_CONDUCTOR' });
 
     if (sedeId !== null) {
         const sedesActivas = await q(`
