@@ -1717,7 +1717,61 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
               AND COALESCE(upper(a.estado),'') NOT IN ('CANCELADO','CANCELADA','DEVUELTO','DEVUELTA')
             ORDER BY r.id DESC LIMIT 1 FOR UPDATE OF r
         `, [id, req.user.id])).rows[0];
-        if (!request) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'SOLICITUD_ESCALERA_ACTIVA_NO_ENCONTRADA' }); }
+        if (!request) {
+            // La escalera puede ser el recurso PRINCIPAL de la asistencia y no existir
+            // como recurso adicional del KIT. En ese caso se cancela esa asistencia,
+            // que representa únicamente la solicitud de escalera.
+            const primary = (await client.query(`
+                SELECT a.id, a.estado, r.nombre AS recurso_nombre
+                FROM asistencias.asistencias a
+                LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id
+                WHERE a.id=$1 AND a.tecnico_id=$2
+                FOR UPDATE OF a
+            `, [id, req.user.id])).rows[0];
+
+            if (!primary || !String(primary.recurso_nombre || '').toUpperCase().includes('ESCALERA')) {
+                await client.query('ROLLBACK');
+                return reply.code(404).send({ error: 'SOLICITUD_ESCALERA_ACTIVA_NO_ENCONTRADA' });
+            }
+            if (!['NUEVA','ASIGNADA','ACCEPTED','EN_CAMINO','EN_ASISTENCIA'].includes(String(primary.estado || '').toUpperCase())) {
+                await client.query('ROLLBACK');
+                return reply.code(409).send({ error: 'ASISTENCIA_NO_CANCELABLE', estadoActual: primary.estado });
+            }
+
+            const cancelled = await client.query(`
+                UPDATE asistencias.asistencias
+                SET estado='CANCELADA',
+                    cancelada_at=COALESCE(cancelada_at,now()),
+                    cancelada_por=$2,
+                    motivo_cancelacion='Solicitud de escalera cancelada por el técnico',
+                    updated_at=now()
+                WHERE id=$1
+                RETURNING id, estado
+            `, [id, req.user.id]);
+
+            await client.query(`
+                UPDATE asistencias.asistencia_asignaciones
+                SET activo=false, finalizado_at=COALESCE(finalizado_at,now()), updated_at=now()
+                WHERE asistencia_id=$1 AND activo=true
+            `, [id]);
+
+            await client.query(`
+                INSERT INTO asistencias.historial_asistencias
+                    (asistencia_id,usuario_id,accion,estado_anterior,estado_nuevo,detalle)
+                VALUES ($1,$2,'CANCELACION_ESCALERA_PRINCIPAL',$3,'CANCELADA',$4::jsonb)
+            `, [id, req.user.id, primary.estado, JSON.stringify({source:'kit_resource_cancel_fallback'})]);
+
+            await liberarPrestamosKitAsistencia(
+                client, id, 'CANCELADA',
+                req.user.authSource === 'USUARIOS_PANEL' ? req.user.id : null,
+                req.user.authSource === 'USUARIOS' ? req.user.id : null,
+                true
+            );
+
+            await client.query('COMMIT');
+            publishRealtime('kit', null);
+            return reply.send({ ok:true, cancelledAssistance:true, status:'CANCELADA' });
+        }
         const loans = await client.query(`
             UPDATE asistencias.conductor_kit_prestamos
             SET estado='LIBERADO', liberado_at=COALESCE(liberado_at,now()), actualizado_at=now()
