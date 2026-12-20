@@ -1673,6 +1673,56 @@ app.post('/api/assistances/:id/kit/resources', { preHandler: [auth, blockGlobalP
         client.release();
     }
 });
+/* KIT_CANCELAR_SOLICITUD_ADICIONAL_SIN_CANCELAR_ASISTENCIA_V1 */
+app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+    if (req.user.rol !== 'TECNICO') return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
+    const id = req.params.id;
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const assistance = (await client.query(`SELECT id, tecnico_id, estado FROM asistencias.asistencias WHERE id=$1 FOR UPDATE`, [id])).rows[0];
+        if (!assistance) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' }); }
+        if (!sameId(assistance.tecnico_id, req.user.id)) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'NO_AUTORIZADO' }); }
+        if (!['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA'].includes(String(assistance.estado || '').toUpperCase())) {
+            await client.query('ROLLBACK'); return reply.code(409).send({ error: 'ASISTENCIA_NO_ACTIVA' });
+        }
+        const request = (await client.query(`
+            SELECT r.id, r.nombre_recurso
+            FROM asistencias.conductor_kit_recursos_adicionales r
+            INNER JOIN asistencias.conductor_kit_recursos_adicionales_asignaciones a ON a.recurso_adicional_id=r.id
+            WHERE r.asistencia_id=$1 AND r.tecnico_id=$2 AND r.estado='REGISTRADO' AND a.estado='ACTIVO'
+            ORDER BY r.id DESC LIMIT 1 FOR UPDATE OF r
+        `, [id, req.user.id])).rows[0];
+        if (!request) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'SOLICITUD_ESCALERA_ACTIVA_NO_ENCONTRADA' }); }
+        const loans = await client.query(`
+            UPDATE asistencias.conductor_kit_prestamos
+            SET estado='LIBERADO', liberado_at=COALESCE(liberado_at,now()), actualizado_at=now()
+            WHERE asistencia_id=$1 AND recurso_adicional_id=$2 AND estado='ACTIVO'
+            RETURNING unidad_id
+        `, [id, request.id]);
+        for (const loan of loans.rows) {
+            await client.query(`
+                UPDATE asistencias.conductor_kit_unidades u SET estado='DISPONIBLE', actualizado_at=now()
+                WHERE u.id=$1 AND NOT EXISTS (SELECT 1 FROM asistencias.conductor_kit_prestamos p WHERE p.unidad_id=u.id AND p.estado='ACTIVO')
+            `, [loan.unidad_id]);
+        }
+        await client.query(`
+            UPDATE asistencias.conductor_kit_recursos_adicionales_asignaciones
+            SET estado='CANCELADO', devuelto_at=COALESCE(devuelto_at,now()),
+                motivo_devolucion='CANCELADA_POR_TECNICO', actualizado_at=now()
+            WHERE recurso_adicional_id=$1 AND asistencia_id=$2 AND estado='ACTIVO'
+        `, [request.id,id]);
+        await client.query(`
+            UPDATE asistencias.conductor_kit_recursos_adicionales
+            SET estado='CANCELADO', cantidad_reservada=0, cerrado_at=COALESCE(cerrado_at,now()), actualizado_at=now()
+            WHERE id=$1
+        `, [request.id]);
+        await client.query('COMMIT');
+        publishRealtime('kit', null);
+        return reply.send({ ok:true, cancelledResource:request.nombre_recurso, releasedUnits:loans.rows.length });
+    } catch(error) { await client.query('ROLLBACK'); req.log.error(error); throw error; }
+    finally { client.release(); }
+});
 app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
     const id = req.params.id, n = String(req.body?.status || '');
     const allowed = ['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'];
