@@ -1703,7 +1703,7 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
         const assistance = (await client.query(`SELECT id, tecnico_id, estado FROM asistencias.asistencias WHERE id=$1 FOR UPDATE`, [id])).rows[0];
         if (!assistance) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'ASISTENCIA_NO_ENCONTRADA' }); }
         if (!sameId(assistance.tecnico_id, req.user.id)) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'NO_AUTORIZADO' }); }
-        if (!['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA'].includes(String(assistance.estado || '').toUpperCase())) {
+        if (!['NUEVA', 'ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA'].includes(String(assistance.estado || '').toUpperCase())) {
             await client.query('ROLLBACK'); return reply.code(409).send({ error: 'ASISTENCIA_NO_ACTIVA' });
         }
         const request = (await client.query(`
