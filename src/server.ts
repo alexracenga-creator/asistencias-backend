@@ -3317,12 +3317,12 @@ app.post('/api/usuarios', { preHandler: auth }, async (req, reply) => {
     const cedula = String(body.cedula || '').trim();
     const nombre = String(body.nombre_completo || '').trim();
     const password = cedula;
-    const telefono = String(body.telefono || '').trim() || null;
+    const telefono = String(body.telefono || '').trim();
     const rolId = Number(body.rol_id);
     const sedeId = Number(globalAdmin ? body.sede_id : user.sedeId);
 
-    if (!cedula || !nombre || !password)
-        return reply.code(400).send({ error: 'CEDULA_NOMBRE_Y_PASSWORD_OBLIGATORIOS' });
+    if (!cedula || !nombre || !telefono || !password)
+        return reply.code(400).send({ error: 'CEDULA_NOMBRE_TELEFONO_Y_PASSWORD_OBLIGATORIOS' });
 
     if (![1, 3, 4].includes(rolId))
         return reply.code(400).send({ error: 'ROL_INVALIDO' });
