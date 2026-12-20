@@ -1786,14 +1786,14 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
         }
         await client.query(`
             UPDATE asistencias.conductor_kit_recursos_adicionales_asignaciones
-            SET estado='CANCELADO', devuelto_at=COALESCE(devuelto_at,now()),
+            SET estado='DEVUELTO', devuelto_at=COALESCE(devuelto_at,now()),
                 motivo_devolucion='CANCELADA_POR_TECNICO', actualizado_at=now()
             WHERE recurso_adicional_id=$1 AND asistencia_id=$2
               AND COALESCE(upper(estado),'') NOT IN ('CANCELADO','CANCELADA','DEVUELTO','DEVUELTA')
         `, [request.id,id]);
         await client.query(`
             UPDATE asistencias.conductor_kit_recursos_adicionales
-            SET estado='CANCELADO', cantidad_reservada=0, cerrado_at=COALESCE(cerrado_at,now()), actualizado_at=now()
+            SET estado='CERRADO', cantidad_reservada=0, cerrado_at=COALESCE(cerrado_at,now()), actualizado_at=now()
             WHERE id=$1
         `, [request.id]);
         await client.query('COMMIT');
