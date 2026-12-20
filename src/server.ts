@@ -1553,16 +1553,36 @@ app.post('/api/assistances/:id/kit/resources', { preHandler: [auth, blockGlobalP
         `, [assistance.conductor_id, resourceName, quantity]);
 
         if (unitsResult.rows.length < quantity) {
-            const available = unitsResult.rows.length;
-            await client.query('ROLLBACK');
-            return reply.code(409).send({
-                error: 'RECURSO_NO_DISPONIBLE',
-                resourceName,
-                quantityRequested: quantity,
-                quantityAvailable: available,
-                message: available === 0
-                    ? 'Este recurso no está disponible en el KIT del conductor.'
-                    : `Solo hay ${available} unidad(es) disponible(s) de este recurso.`
+            // Registrar la petición aunque no exista stock suficiente; no reservar parcialmente.
+            const pendingResult = await client.query(`
+                INSERT INTO asistencias.conductor_kit_recursos_adicionales
+                    (asistencia_id, conductor_id, tecnico_id,
+                     nombre_recurso, cantidad_solicitada, cantidad_reservada, estado)
+                VALUES ($1, $2, $3, $4, $5, 0, 'REGISTRADO')
+                RETURNING id, nombre_recurso, cantidad_solicitada
+            `, [id, assistance.conductor_id, req.user.id, resourceName, quantity]);
+
+            const pending = pendingResult.rows[0];
+            await client.query(`
+                INSERT INTO asistencias.conductor_kit_recursos_adicionales_asignaciones
+                    (recurso_adicional_id, asistencia_id, conductor_id, tecnico_id,
+                     nombre_recurso, cantidad, estado)
+                VALUES ($1, $2, $3, $4, $5, $6, 'PENDIENTE')
+            `, [pending.id, id, assistance.conductor_id, req.user.id,
+                pending.nombre_recurso, quantity]);
+
+            await client.query('COMMIT');
+            publishRealtime('kit', null);
+            return reply.code(201).send({
+                resourceRequest: {
+                    id: pending.id,
+                    resourceName: pending.nombre_recurso,
+                    status: 'PENDIENTE_DE_ASIGNACION',
+                    quantityRequested: quantity,
+                    quantityReserved: 0,
+                    quantityAvailable: unitsResult.rows.length,
+                    units: []
+                }
             });
         }
 
@@ -1690,7 +1710,7 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
             SELECT r.id, r.nombre_recurso
             FROM asistencias.conductor_kit_recursos_adicionales r
             INNER JOIN asistencias.conductor_kit_recursos_adicionales_asignaciones a ON a.recurso_adicional_id=r.id
-            WHERE r.asistencia_id=$1 AND r.tecnico_id=$2 AND r.estado='REGISTRADO' AND a.estado='ACTIVO'
+            WHERE r.asistencia_id=$1 AND r.tecnico_id=$2 AND r.estado='REGISTRADO' AND a.estado IN ('ACTIVO','PENDIENTE')
             ORDER BY r.id DESC LIMIT 1 FOR UPDATE OF r
         `, [id, req.user.id])).rows[0];
         if (!request) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'SOLICITUD_ESCALERA_ACTIVA_NO_ENCONTRADA' }); }
