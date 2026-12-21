@@ -1,0 +1,4 @@
+FROM postgres:18
+COPY verify.sh /verify.sh
+RUN chmod 0755 /verify.sh
+ENTRYPOINT ["bash", "/verify.sh"]
