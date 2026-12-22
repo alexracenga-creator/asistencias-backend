@@ -3319,30 +3319,38 @@ app.post('/api/admin/kit/conductores/:id/unidades', { preHandler: auth }, async 
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
-        let item = (await client.query(`SELECT id FROM asistencias.conductor_kit_items WHERE conductor_id=$1 AND nombre=$2 FOR UPDATE`,[conductorId,nombre])).rows[0];
+        // Buscar todas las filas históricas que representan el mismo recurso.
+        // Así se incluyen nombres guardados con codificación dañada, sin alterar
+        // los item_id de las unidades ni sus préstamos/asistencias.
+        const itemsResult = await client.query(
+            `SELECT id,nombre FROM asistencias.conductor_kit_items WHERE conductor_id=$1 ORDER BY id FOR UPDATE`,
+            [conductorId]
+        );
+        const items = itemsResult.rows.filter((row: any) => normalizarNombreKit(row.nombre) === nombre);
+        let item = items.find((row: any) => String(row.nombre) === nombre) || items[0];
+
         if (!item && accion === 'AGREGAR') {
             item = (await client.query(`
                 INSERT INTO asistencias.conductor_kit_items(conductor_id,nombre)
                 VALUES($1,$2)
                 ON CONFLICT (conductor_id,nombre)
                 DO UPDATE SET nombre=EXCLUDED.nombre
-                RETURNING id
+                RETURNING id,nombre
             `,[conductorId,nombre])).rows[0];
+            items.push(item);
         }
         if (!item) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'HERRAMIENTA_NO_ASIGNADA' }); }
-        if (accion === 'AGREGAR') {
-            const max = (await client.query(`SELECT COALESCE(MAX(numero_unidad),0)::int AS n FROM asistencias.conductor_kit_unidades WHERE item_id=$1`,[item.id])).rows[0].n;
-            const numerosUnidad = Array.from(
-    { length: cantidad },
-    (_, indice) => Number(max) + indice + 1
-);
+        const itemIds = items.map((row: any) => row.id);
 
-const added = await client.query(`
-    INSERT INTO asistencias.conductor_kit_unidades(item_id,numero_unidad)
-    SELECT $1::bigint, unidad.numero
-    FROM unnest($2::integer[]) AS unidad(numero)
-    RETURNING id
-`, [item.id, numerosUnidad]);
+        if (accion === 'AGREGAR') {
+            const max = (await client.query(`SELECT COALESCE(MAX(numero_unidad),0)::int AS n FROM asistencias.conductor_kit_unidades WHERE item_id=ANY($1::bigint[])`,[itemIds])).rows[0].n;
+            const numerosUnidad = Array.from({ length: cantidad }, (_, indice) => Number(max) + indice + 1);
+            const added = await client.query(`
+                INSERT INTO asistencias.conductor_kit_unidades(item_id,numero_unidad)
+                SELECT $1::bigint, unidad.numero
+                FROM unnest($2::integer[]) AS unidad(numero)
+                RETURNING id
+            `, [item.id, numerosUnidad]);
             await client.query(`
                 INSERT INTO asistencias.conductor_kit_historial(conductor_id,actor_usuario_panel_id,accion,detalle)
                 VALUES($1,$2,'AJUSTE_AGREGA',jsonb_build_object('herramienta',$3::text,'cantidad',$4::integer))
@@ -3350,14 +3358,14 @@ const added = await client.query(`
         } else {
             const units = await client.query(`
                 SELECT id FROM asistencias.conductor_kit_unidades
-                WHERE item_id=$1 AND estado='DISPONIBLE'
-                ORDER BY numero_unidad DESC LIMIT $2 FOR UPDATE
-            `,[item.id,cantidad]);
+                WHERE item_id=ANY($1::bigint[]) AND estado='DISPONIBLE'
+                ORDER BY item_id DESC,numero_unidad DESC,id DESC LIMIT $2 FOR UPDATE
+            `,[itemIds,cantidad]);
             if (units.rows.length < cantidad) {
                 await client.query('ROLLBACK');
                 return reply.code(409).send({ error: 'UNIDADES_DISPONIBLES_INSUFICIENTES', disponibles: units.rows.length });
             }
-            const ids = units.rows.map(x=>x.id);
+            const ids = units.rows.map((x: any)=>x.id);
             await client.query(`UPDATE asistencias.conductor_kit_unidades SET estado='INACTIVA',actualizado_at=now() WHERE id=ANY($1::bigint[])`,[ids]);
             await client.query(`
                 INSERT INTO asistencias.conductor_kit_historial(conductor_id,actor_usuario_panel_id,accion,detalle)
