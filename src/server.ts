@@ -691,6 +691,7 @@ app.post('/api/auth/change-password', { preHandler: auth }, async (req: any, rep
         return reply.code(409).send({ error: 'NO_SE_PUDO_ACTUALIZAR_PASSWORD' });
     }
 
+    authValidationCache.delete(`user:${tokenUser.id}`);
     return { ok: true, debeCambiarPassword: false };
 });
 
