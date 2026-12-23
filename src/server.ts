@@ -3627,6 +3627,93 @@ app.post('/api/usuarios', { preHandler: auth }, async (req, reply) => {
         client.release();
     }
 });
+app.put('/api/usuarios/:id', { preHandler: auth }, async (req: any, reply: any) => {
+    const user = req.user;
+    const globalAdmin = await isGlobalPanelAdmin(user);
+    if (user.scope !== 'PANEL' || String(user.rol || '').toUpperCase() !== 'ADMIN')
+        return reply.code(403).send({ error: 'SOLO_ADMINISTRADORES_DEL_PANEL' });
+    if (!globalAdmin && !user.sedeId)
+        return reply.code(403).send({ error: 'SEDE_NO_ASIGNADA' });
+
+    const id = String(req.params.id || '').trim();
+    if (!/^\\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
+        return reply.code(400).send({ error: 'ID_USUARIO_INVALIDO' });
+
+    const body = req.body || {};
+    const cedula = String(body.cedula || '').trim();
+    const nombre = String(body.nombre_completo || '').trim();
+    const telefono = String(body.telefono || '').trim();
+    if (!cedula || !nombre)
+        return reply.code(400).send({ error: 'CEDULA_Y_NOMBRE_REQUERIDOS' });
+    if (cedula.length > 40 || nombre.length > 160 || telefono.length > 40)
+        return reply.code(400).send({ error: 'DATOS_USUARIO_DEMASIADO_LARGOS' });
+
+    const scopeRows = await q(
+        `SELECT id FROM asistencias.usuarios
+         WHERE id=$1 AND ($2::bigint IS NULL OR sede_id=$2) AND activo=TRUE LIMIT 1`,
+        [id, globalAdmin ? null : user.sedeId]
+    );
+    if (!scopeRows.length)
+        return reply.code(404).send({ error: 'USUARIO_NO_ENCONTRADO' });
+
+    const duplicate = await q(
+        `SELECT id FROM asistencias.usuarios WHERE cedula=$1 AND id<>$2 LIMIT 1`,
+        [cedula, id]
+    );
+    if (duplicate.length)
+        return reply.code(409).send({ error: 'CEDULA_YA_EXISTE' });
+
+    const updated = await q(
+        `UPDATE asistencias.usuarios
+         SET cedula=$1, nombre_completo=$2, telefono=$3, updated_at=NOW()
+         WHERE id=$4 AND activo=TRUE
+         RETURNING id,cedula,nombre_completo,telefono,rol_id,sede_id,activo,updated_at`,
+        [cedula, nombre, telefono || null, id]
+    );
+    if (!updated.length)
+        return reply.code(404).send({ error: 'USUARIO_NO_ENCONTRADO' });
+    authValidationCache.delete(`user:${id}`);
+    return { ok: true, usuario: updated[0] };
+});
+
+app.post('/api/usuarios/:id/restablecer-password', { preHandler: auth }, async (req: any, reply: any) => {
+    const user = req.user;
+    const globalAdmin = await isGlobalPanelAdmin(user);
+    if (user.scope !== 'PANEL' || String(user.rol || '').toUpperCase() !== 'ADMIN')
+        return reply.code(403).send({ error: 'SOLO_ADMINISTRADORES_DEL_PANEL' });
+    if (!globalAdmin && !user.sedeId)
+        return reply.code(403).send({ error: 'SEDE_NO_ASIGNADA' });
+
+    const id = String(req.params.id || '').trim();
+    if (!/^\\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
+        return reply.code(400).send({ error: 'ID_USUARIO_INVALIDO' });
+
+    const password = String(req.body?.password || '');
+    if (password.length < 8 || password.length > 128)
+        return reply.code(400).send({ error: 'PASSWORD_TEMPORAL_INVALIDA_MINIMO_8_CARACTERES' });
+
+    const scopeRows = await q(
+        `SELECT id FROM asistencias.usuarios
+         WHERE id=$1 AND ($2::bigint IS NULL OR sede_id=$2) AND activo=TRUE LIMIT 1`,
+        [id, globalAdmin ? null : user.sedeId]
+    );
+    if (!scopeRows.length)
+        return reply.code(404).send({ error: 'USUARIO_NO_ENCONTRADO' });
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const updated = await q(
+        `UPDATE asistencias.usuarios
+         SET password_hash=$1, debe_cambiar_password=TRUE, updated_at=NOW()
+         WHERE id=$2 AND activo=TRUE
+         RETURNING id`,
+        [passwordHash, id]
+    );
+    if (!updated.length)
+        return reply.code(404).send({ error: 'USUARIO_NO_ENCONTRADO' });
+    authValidationCache.delete(`user:${id}`);
+    return { ok: true, debeCambiarPassword: true };
+});
+
 app.delete('/api/usuarios/:id', { preHandler: auth }, async (req, reply) => {
     const user = req.user;
 
