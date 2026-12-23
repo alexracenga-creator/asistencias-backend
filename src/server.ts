@@ -3636,7 +3636,7 @@ app.put('/api/usuarios/:id', { preHandler: auth }, async (req: any, reply: any) 
         return reply.code(403).send({ error: 'SEDE_NO_ASIGNADA' });
 
     const id = String(req.params.id || '').trim();
-    if (!/^\\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
+    if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
         return reply.code(400).send({ error: 'ID_USUARIO_INVALIDO' });
 
     const body = req.body || {};
@@ -3685,7 +3685,7 @@ app.post('/api/usuarios/:id/restablecer-password', { preHandler: auth }, async (
         return reply.code(403).send({ error: 'SEDE_NO_ASIGNADA' });
 
     const id = String(req.params.id || '').trim();
-    if (!/^\\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
+    if (!/^\d+$/.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) <= 0)
         return reply.code(400).send({ error: 'ID_USUARIO_INVALIDO' });
 
     const password = String(req.body?.password || '');
