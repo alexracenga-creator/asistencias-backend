@@ -434,6 +434,77 @@ async function expireLunches() {
 const lunchExpiryTimer = setInterval(() => {
     expireLunches().catch((err) => app.log.error({ code: err?.code }, 'Error al cerrar almuerzos vencidos'));
 }, 15000);
+
+// Cierre automático de rutas a las 8:00 p. m. (hora de Colombia).
+// Conserva el historial y finaliza únicamente las actividades que sigan abiertas.
+let nightlyRouteCloseRunning = false;
+async function closeDriverRoutesAtNight() {
+    if (nightlyRouteCloseRunning) return;
+    nightlyRouteCloseRunning = true;
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const activeRoutes = await client.query(`
+            SELECT conductor_id
+            FROM asistencias.estado_conductores
+            WHERE ruta_activa = TRUE
+              AND ruta_fecha = (now() AT TIME ZONE 'America/Bogota')::date
+              AND (now() AT TIME ZONE 'America/Bogota')::time >= TIME '20:00'
+            FOR UPDATE
+        `);
+        const conductorIds = activeRoutes.rows.map(row => row.conductor_id);
+        if (conductorIds.length === 0) {
+            await client.query('COMMIT');
+            return;
+        }
+        await client.query(`
+            UPDATE asistencias.almuerzos
+            SET fin_at = COALESCE(fin_at, now())
+            WHERE conductor_id = ANY($1::bigint[]) AND fin_at IS NULL
+        `, [conductorIds]);
+        await client.query(`
+            UPDATE asistencias.actividades_conductores
+            SET fin_at = COALESCE(fin_at, now()), updated_at = now()
+            WHERE conductor_id = ANY($1::bigint[]) AND fin_at IS NULL
+        `, [conductorIds]);
+        const closed = await client.query(`
+            UPDATE asistencias.estado_conductores
+            SET ruta_activa = FALSE,
+                ruta_fecha = NULL,
+                estado = 'FINALIZADO',
+                actividad_id = NULL,
+                actualizado_at = now(),
+                finalizado_at = COALESCE(finalizado_at, now()),
+                updated_at = now()
+            WHERE conductor_id = ANY($1::bigint[]) AND ruta_activa = TRUE
+            RETURNING conductor_id
+        `, [conductorIds]);
+        await client.query('COMMIT');
+        if (closed.rows.length > 0) {
+            app.log.info({ total: closed.rows.length },
+                'Rutas de conductores cerradas automáticamente a las 8:00 p. m. (America/Bogota)');
+        }
+    } catch (err) {
+        if (client) {
+            try { await client.query('ROLLBACK'); } catch (rollbackError) {
+                app.log.error({ code: rollbackError?.code }, 'Error al revertir cierre automático de rutas');
+            }
+        }
+        throw err;
+    } finally {
+        if (client) client.release();
+        nightlyRouteCloseRunning = false;
+    }
+}
+closeDriverRoutesAtNight().catch(err =>
+    app.log.error({ code: err?.code }, 'Error en el cierre automático nocturno de rutas')
+);
+const nightlyRouteCloseTimer = setInterval(() => {
+    closeDriverRoutesAtNight().catch(err =>
+        app.log.error({ code: err?.code }, 'Error al revisar el cierre automático nocturno de rutas')
+    );
+}, 15000);
 let previousDayAssistancesRunning = false;
 
 async function cancelPreviousDayAssistances() {
@@ -2042,6 +2113,12 @@ app.post('/api/driver/route', { preHandler: auth }, async (req, reply) => {
     let result;
 
     if (active) {
+        const cutoff = await q(`
+            SELECT (now() AT TIME ZONE 'America/Bogota')::time >= TIME '20:00' AS cerrado
+        `);
+        if (cutoff[0]?.cerrado) {
+            return reply.code(409).send({ error: 'HORARIO_RUTA_FINALIZADO' });
+        }
         result = await q(`
             INSERT INTO asistencias.estado_conductores
                 (conductor_id, ruta_activa, ruta_fecha)
@@ -2292,6 +2369,14 @@ app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, 
     const b = req.body, lat = Number(b?.latitude), lon = Number(b?.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lon))
         return reply.code(400).send({ error: 'COORDENADAS_INVALIDAS' });
+    // No se guardan posiciones GPS después de las 8:00 p. m. de Colombia,
+    // aunque la APK permanezca abierta e intente seguir enviándolas.
+    const cutoff = await q(`
+        SELECT (now() AT TIME ZONE 'America/Bogota')::time >= TIME '20:00' AS cerrado
+    `);
+    if (cutoff[0]?.cerrado) {
+        return reply.code(403).send({ error: 'RUTA_FINALIZADA_HORARIO' });
+    }
     const r = await q(`INSERT INTO asistencias.gps_posiciones(usuario_id,asistencia_id,latitud,longitud,precision_metros,velocidad_kmh,rumbo_grados,registrado_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,now()) RETURNING *`, [req.user.id, b.assistance_id || b.assistanceId || null, lat, lon, (b.accuracy_m ?? b.accuracy ?? null), (b.speed_kmh ?? b.speed ?? null), b.heading || null]);
     return { location: r[0] };
