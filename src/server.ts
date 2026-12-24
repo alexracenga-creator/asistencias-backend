@@ -712,7 +712,7 @@ app.post('/api/auth/login', {
     if (!u || !u.activo || !u.password_hash || !(await bcrypt.compare(String(b.password), u.password_hash)))
         return reply.code(401).send({ error: 'CREDENCIALES_INVALIDAS' });
     const user = { id: u.id, cedula: u.cedula, nombre: u.nombre_completo, rol: u.rol, sedeId: u.sede_id, authSource: 'USUARIOS', debeCambiarPassword: !!u.debe_cambiar_password };
-    return { token: app.jwt.sign(user, { expiresIn: '12h' }), user };
+    return { token: app.jwt.sign(user, { expiresIn: '30d' }), user };
 });
 app.post('/api/auth/change-password', { preHandler: auth }, async (req: any, reply) => {
     const tokenUser = req.user as any;
