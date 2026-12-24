@@ -768,7 +768,21 @@ app.post('/api/auth/change-password', { preHandler: auth }, async (req: any, rep
     }
 
     authValidationCache.delete(`user:${tokenUser.id}`);
-    return { ok: true, debeCambiarPassword: false };
+
+    // Renovar la sesión después del cambio de contraseña. La APK debe guardar
+    // este token y usarlo en las solicitudes posteriores.
+    const refreshedUser = {
+        ...tokenUser,
+        debeCambiarPassword: false
+    };
+    const token = app.jwt.sign(refreshedUser, { expiresIn: '12h' });
+
+    return {
+        ok: true,
+        debeCambiarPassword: false,
+        token,
+        user: refreshedUser
+    };
 });
 
 app.get('/api/me', { preHandler: auth }, async (req) => ({ user: req.user }));
