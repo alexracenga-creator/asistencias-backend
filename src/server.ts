@@ -435,7 +435,7 @@ const lunchExpiryTimer = setInterval(() => {
     expireLunches().catch((err) => app.log.error({ code: err?.code }, 'Error al cerrar almuerzos vencidos'));
 }, 15000);
 
-// Cierre automático de rutas a las 8:00 p. m. (hora de Colombia).
+// Cierre automático de rutas a las 9:00 p. m. (hora de Colombia).
 // Conserva el historial y finaliza únicamente las actividades que sigan abiertas.
 let nightlyRouteCloseRunning = false;
 async function closeDriverRoutesAtNight() {
@@ -450,7 +450,7 @@ async function closeDriverRoutesAtNight() {
             FROM asistencias.estado_conductores
             WHERE ruta_activa = TRUE
               AND ruta_fecha = (now() AT TIME ZONE 'America/Bogota')::date
-              AND (now() AT TIME ZONE 'America/Bogota')::time >= TIME '20:00'
+              AND (now() AT TIME ZONE 'America/Bogota')::time >= TIME '21:00'
             FOR UPDATE
         `);
         const conductorIds = activeRoutes.rows.map(row => row.conductor_id);
@@ -483,7 +483,7 @@ async function closeDriverRoutesAtNight() {
         await client.query('COMMIT');
         if (closed.rows.length > 0) {
             app.log.info({ total: closed.rows.length },
-                'Rutas de conductores cerradas automáticamente a las 8:00 p. m. (America/Bogota)');
+                'Rutas de conductores cerradas automáticamente a las 9:00 p. m. (America/Bogota)');
         }
     } catch (err) {
         if (client) {
@@ -2114,7 +2114,7 @@ app.post('/api/driver/route', { preHandler: auth }, async (req, reply) => {
 
     if (active) {
         const cutoff = await q(`
-            SELECT (now() AT TIME ZONE 'America/Bogota')::time >= TIME '20:00' AS cerrado
+            SELECT (now() AT TIME ZONE 'America/Bogota')::time >= TIME '21:00' AS cerrado
         `);
         if (cutoff[0]?.cerrado) {
             return reply.code(409).send({ error: 'HORARIO_RUTA_FINALIZADO' });
@@ -2369,10 +2369,10 @@ app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, 
     const b = req.body, lat = Number(b?.latitude), lon = Number(b?.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lon))
         return reply.code(400).send({ error: 'COORDENADAS_INVALIDAS' });
-    // No se guardan posiciones GPS después de las 8:00 p. m. de Colombia,
+    // No se guardan posiciones GPS después de las 9:00 p. m. de Colombia,
     // aunque la APK permanezca abierta e intente seguir enviándolas.
     const cutoff = await q(`
-        SELECT (now() AT TIME ZONE 'America/Bogota')::time >= TIME '20:00' AS cerrado
+        SELECT (now() AT TIME ZONE 'America/Bogota')::time >= TIME '21:00' AS cerrado
     `);
     if (cutoff[0]?.cerrado) {
         return reply.code(403).send({ error: 'RUTA_FINALIZADA_HORARIO' });
