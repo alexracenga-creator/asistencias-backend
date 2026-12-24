@@ -2750,6 +2750,15 @@ app.post('/api/driver/route/admin', { preHandler: auth }, async (req, reply) => 
     if (!conductorQuery[0])
         return reply.code(404).send({ error: 'CONDUCTOR_NO_ENCONTRADO_O_NO_AUTORIZADO' });
 
+    if (active) {
+        const cutoff = await q(`
+            SELECT ((now() AT TIME ZONE 'America/Bogota')::time >= TIME '20:00'
+                AND (now() AT TIME ZONE 'America/Bogota')::time < TIME '21:00') AS cerrado
+        `);
+        if (cutoff[0]?.cerrado)
+            return reply.code(409).send({ error: 'HORARIO_RUTA_EN_PAUSA' });
+    }
+
     let result;
 
     if (active) {
