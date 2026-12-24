@@ -82,7 +82,11 @@ async function getCachedAuthValue(key: string, loader: () => Promise<any>) {
 async function auth(req, reply) {
     try {
         await req.jwtVerify();
-    } catch {
+    } catch (jwtError: any) {
+        // Diagnóstico seguro: registrar únicamente el código y nombre del error JWT.
+        // Nunca registrar el token, encabezados ni el mensaje completo del error.
+        req.log.warn({ jwtErrorCode: jwtError?.code || null, jwtErrorName: jwtError?.name || null },
+            'Token JWT rechazado durante autenticación');
         return reply.code(401).send({ error: 'NO_AUTORIZADO' });
     }
 
