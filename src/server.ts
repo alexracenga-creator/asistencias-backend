@@ -372,8 +372,7 @@ app.get('/api/realtime/events', { preHandler: auth }, async (req: any, reply: an
     realtimeClients.add(client);
     const heartbeat = setInterval(() => {
         try { raw.write(`: ping ${Date.now()}\n\n`); } catch { clearInterval(heartbeat); realtimeClients.delete(client); }
-    }, 20000);
-    raw.on('close', () => { clearInterval(heartbeat); realtimeClients.delete(client); });
+    }, 60000);    raw.on('close', () => { clearInterval(heartbeat); realtimeClients.delete(client); });
 });
 app.addHook('onResponse', async (req: any, reply: any) => {
     if (reply.statusCode >= 400 || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return;
