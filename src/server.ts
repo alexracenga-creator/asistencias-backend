@@ -431,9 +431,42 @@ async function expireLunches() {
       AND ec.conductor_id IN (SELECT DISTINCT conductor_id FROM expired)
   `);
 }
-const lunchExpiryTimer = setInterval(() => {
-    expireLunches().catch((err) => app.log.error({ code: err?.code }, 'Error al cerrar almuerzos vencidos'));
-}, 15000);
+// Programa el vencimiento del próximo almuerzo pendiente, sin consultar la base de datos
+// repetidamente cuando no hay almuerzos activos.
+let lunchExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+async function scheduleLunchExpiryCheck() {
+    if (lunchExpiryTimer) clearTimeout(lunchExpiryTimer);
+    lunchExpiryTimer = null;
+    try {
+        const rows = await q(`
+            SELECT MIN(inicio_at + interval '60 minutes') AS next_expiry
+            FROM asistencias.almuerzos
+            WHERE fin_at IS NULL
+        `);
+        const nextExpiry = rows[0]?.next_expiry
+            ? new Date(rows[0].next_expiry).getTime()
+            : NaN;
+        if (!Number.isFinite(nextExpiry)) return;
+        const delay = Math.max(1000, nextExpiry - Date.now() + 250);
+        lunchExpiryTimer = setTimeout(async () => {
+            lunchExpiryTimer = null;
+            try {
+                await expireLunches();
+            } catch (err: any) {
+                app.log.error({ code: err?.code }, 'Error al cerrar almuerzos vencidos');
+            } finally {
+                scheduleLunchExpiryCheck().catch((err: any) =>
+                    app.log.error({ code: err?.code }, 'Error al programar vencimiento de almuerzos')
+                );
+            }
+        }, delay);
+    } catch (err: any) {
+        app.log.error({ code: err?.code }, 'Error al consultar el próximo vencimiento de almuerzo');
+    }
+}
+scheduleLunchExpiryCheck().catch((err: any) =>
+    app.log.error({ code: err?.code }, 'Error al iniciar programación de vencimiento de almuerzos')
+);
 
 // Cierre automático de rutas a las 8:00 p. m. (hora de Colombia).
 // Conserva el historial y finaliza únicamente las actividades que sigan abiertas.
@@ -501,11 +534,45 @@ async function closeDriverRoutesAtNight() {
 closeDriverRoutesAtNight().catch(err =>
     app.log.error({ code: err?.code }, 'Error en el cierre automático nocturno de rutas')
 );
-const nightlyRouteCloseTimer = setInterval(() => {
-    closeDriverRoutesAtNight().catch(err =>
-        app.log.error({ code: err?.code }, 'Error al revisar el cierre automático nocturno de rutas')
+// Ejecuta tareas puntuales según la hora de Colombia. No mantiene un sondeo activo.
+function scheduleDailyBogotaTask(hour: number, minute: number, task: () => Promise<void>, label: string) {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/Bogota',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23'
+    }).formatToParts(now);
+    const values: any = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const currentMinutes = Number(values.hour) * 60 + Number(values.minute);
+    const targetMinutes = hour * 60 + minute;
+    const dayOffset = targetMinutes <= currentMinutes ? 1 : 0;
+    // Bogotá permanece en UTC-5; convertir la fecha local objetivo a UTC.
+    const targetUtc = Date.UTC(
+        Number(values.year),
+        Number(values.month) - 1,
+        Number(values.day) + dayOffset,
+        hour + 5,
+        minute,
+        0
     );
-}, 15000);
+    const delay = Math.max(1000, targetUtc - now.getTime());
+    const timer = setTimeout(async () => {
+        try {
+            await task();
+        } catch (err: any) {
+            app.log.error({ code: err?.code }, `Error en tarea programada: ${label}`);
+        } finally {
+            scheduleDailyBogotaTask(hour, minute, task, label);
+        }
+    }, delay);
+    timer.unref?.();
+}
+scheduleDailyBogotaTask(20, 0, closeDriverRoutesAtNight, 'cierre automático nocturno de rutas');
 let previousDayAssistancesRunning = false;
 
 async function cancelPreviousDayAssistances() {
@@ -627,14 +694,7 @@ cancelPreviousDayAssistances().catch((err) => {
     );
 });
 
-const previousDayAssistancesTimer = setInterval(() => {
-    cancelPreviousDayAssistances().catch((err) => {
-        app.log.error(
-            { code: err?.code },
-            'Error al revisar asistencias de dÃƒÂ­as anteriores'
-        );
-    });
-}, 60000);
+scheduleDailyBogotaTask(0, 0, cancelPreviousDayAssistances, 'cancelación de asistencias de días anteriores');
 const STATUS_FLOW = { NUEVA: ['ASIGNADA', 'ACCEPTED', 'CANCELADA'], ASIGNADA: ['EN_CAMINO', 'CANCELADA', 'ACCEPTED'], ACCEPTED: ['EN_CAMINO', 'CANCELADA', 'ASIGNADA'], EN_CAMINO: ['EN_ASISTENCIA', 'CANCELADA'], EN_ASISTENCIA: ['COMPLETADA', 'CANCELADA'], COMPLETADA: [], CANCELADA: [] };
 function sameId(a, b) { return Number(a) === Number(b); }
 app.get('/health', async () => ({ ok: true, service: 'backend-asistencias' }));
@@ -2199,6 +2259,9 @@ app.post('/api/driver/status', { preHandler: auth }, async (req, reply) => {
            actualizado_at=now(),finalizado_at=NULL,updated_at=now()`, [req.user.id, status, activeActivity?.id || null]);
         }
         await client.query('COMMIT');
+        scheduleLunchExpiryCheck().catch((err: any) =>
+            app.log.error({ code: err?.code }, 'Error al actualizar programación de almuerzos')
+        );
         return { status, finalizado: status === 'FINALIZADO' };
     }
     catch (e) {
