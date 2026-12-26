@@ -2808,7 +2808,6 @@ app.get('/api/assistances/:id/route-context', { preHandler: [auth, blockGlobalPa
 });
 // Consulta de posiciones de conductores para gestor (su sede) y administrador nacional.
 app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, reply) => {
-    if (await isGlobalPanelAdmin(req.user)) return { drivers: [] }; // GLOBAL_ADMIN_EMPTY_DRIVERS
     if (req.user.rol !== 'GESTOR' && req.user.rol !== 'ADMIN')
         return reply.code(403).send({ error: 'NO_AUTORIZADO' });
     const params = [];
@@ -2820,7 +2819,7 @@ app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, repl
         params.push(req.user.sedeId);
         scope = 'AND u.sede_id=$1';
     }
-    return { drivers: await q(`SELECT u.id,u.nombre_completo nombre,u.telefono,u.sede_id,
+    return { drivers: await q(`SELECT u.id,u.cedula,u.nombre_completo nombre,u.telefono,u.sede_id,
       v.placa,g.latitud,g.longitud,g.precision_metros,g.velocidad_kmh,g.rumbo_grados,
       g.registrado_at,CASE WHEN ac.actividad_id IS NOT NULL THEN ac.tipo ELSE COALESCE(ec.estado,'DISPONIBLE') END AS estado,
       ac.actividad_id,ac.actividad_inicio_at,
