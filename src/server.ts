@@ -2423,6 +2423,16 @@ app.post('/api/driver/assistances/:id/status', { preHandler: [auth, blockGlobalP
         }
 
         if (n === 'EN_CAMINO' && old.estado !== 'EN_CAMINO') {
+            const validacionKit = await validarKitPendienteAntesDeEnCamino(c, id, old.conductor_id);
+            if (!validacionKit.ok) {
+                await c.query('ROLLBACK');
+                return reply.code(409).send({
+                    error: 'KIT_PENDIENTE_POR_COMPLETAR',
+                    message: `No puedes iniciar esta asistencia porque no tienes disponible ${validacionKit.recurso}. Primero completa las asistencias anteriores que mantienen ese recurso ocupado.`,
+                    recurso: validacionKit.recurso,
+                    asistenciasPendientes: validacionKit.asistenciasPendientes
+                });
+            }
             await reservarKitRecursoPrincipalAlEntrarEnCamino(
                 c, id, old.conductor_id, null, req.user.id
             );
