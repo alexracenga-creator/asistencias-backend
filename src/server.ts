@@ -2003,7 +2003,7 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
     } catch(error) { await client.query('ROLLBACK'); req.log.error(error); throw error; }
     finally { client.release(); }
 });
-/* BLOQUEO_EN_CAMINO_POR_KIT_PENDIENTE_DE_LIBERAR_V1 */
+/* BLOQUEO_EN_CAMINO_DISPONIBILIDAD_CUALQUIER_RECURSO_V2 */
 async function validarKitPendienteAntesDeEnCamino(client, asistenciaId, conductorId) {
     if (conductorId == null) return { ok: true };
 
@@ -2017,19 +2017,24 @@ async function validarKitPendienteAntesDeEnCamino(client, asistenciaId, conducto
 
     if (principal.rows.length === 0) return { ok: true };
     const row = principal.rows[0];
-    if (String(row.recurso_otro || '').trim()) return { ok: true };
 
     const normalizar = value => String(value || '')
         .normalize('NFD')
         .replace(/[\\u0300-\\u036f]/g, '')
         .trim()
         .toLowerCase();
-    const nombre = normalizar(row.recurso_nombre);
-    if (!nombre) return { ok: true };
 
+    // La solicitud puede usar un recurso del catálogo o un nombre personalizado.
+    const nombreSolicitado = String(row.recurso_otro || row.recurso_nombre || '').trim();
+    if (!nombreSolicitado) return { ok: true };
+
+    const nombre = normalizar(nombreSolicitado);
     const recursos = nombre === 'ambas' || nombre === 'ambas escaleras'
         ? ['escalera de extension', 'escalera de tijera']
         : [nombre];
+
+    const recursosSinDisponibilidad = [];
+    const asistenciasPendientes = [];
 
     for (const recurso of recursos) {
         const yaReservadas = await client.query(`
@@ -2039,12 +2044,11 @@ async function validarKitPendienteAntesDeEnCamino(client, asistenciaId, conducto
             JOIN asistencias.conductor_kit_items i ON i.id = u.item_id
             WHERE p.asistencia_id = $1
               AND p.estado = 'ACTIVO'
-              AND p.recurso_adicional_id IS NULL
-              AND p.solicitud_id IS NULL
               AND lower(translate(btrim(i.nombre), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU')) = $2
         `, [asistenciaId, recurso]);
-        const faltantes = Math.max(0, 1 - Number(yaReservadas.rows[0]?.total || 0));
-        if (faltantes === 0) continue;
+
+        // Si esta asistencia ya tiene el recurso reservado, cuenta como disponible para ella.
+        if (Number(yaReservadas.rows[0]?.total || 0) > 0) return { ok: true };
 
         const disponibles = await client.query(`
             SELECT COUNT(*)::int AS total
@@ -2058,7 +2062,13 @@ async function validarKitPendienteAntesDeEnCamino(client, asistenciaId, conducto
                   WHERE p.unidad_id = u.id AND p.estado = 'ACTIVO'
               )
         `, [conductorId, recurso]);
-        if (Number(disponibles.rows[0]?.total || 0) >= faltantes) continue;
+
+        if (Number(disponibles.rows[0]?.total || 0) > 0) {
+            // Regla OR: basta con que uno de los recursos solicitados tenga unidades libres.
+            return { ok: true };
+        }
+
+        recursosSinDisponibilidad.push(recurso);
 
         const pendientes = await client.query(`
             SELECT DISTINCT a.id, a.estado, a.solicitada_at
@@ -2074,19 +2084,17 @@ async function validarKitPendienteAntesDeEnCamino(client, asistenciaId, conducto
             ORDER BY a.solicitada_at, a.id
         `, [conductorId, recurso, asistenciaId]);
 
-        if (pendientes.rows.length > 0) {
-            return {
-                ok: false,
-                recurso,
-                asistenciasPendientes: pendientes.rows.map(item => ({
-                    id: item.id,
-                    estado: item.estado
-                }))
-            };
-        }
+        asistenciasPendientes.push(...pendientes.rows);
     }
 
-    return { ok: true };
+    return {
+        ok: false,
+        recurso: recursosSinDisponibilidad.join(' / ') || nombreSolicitado,
+        asistenciasPendientes: [...new Map(asistenciasPendientes.map(item => [String(item.id), {
+            id: item.id,
+            estado: item.estado
+        }])).values()]
+    };
 }
 app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
     const id = req.params.id, n = String(req.body?.status || '');
