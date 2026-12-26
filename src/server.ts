@@ -139,6 +139,21 @@ async function auth(req, reply) {
             return reply.code(403).send({ error: 'CAMBIO_DE_PASSWORD_OBLIGATORIO' });
         }
 
+        // Bloqueo remoto exclusivo de APK de conductor: tokens sin versión o
+        // con versión inferior al mínimo dejan de acceder a las rutas protegidas.
+        if (String(account.rol).toUpperCase() === 'CONDUCTOR') {
+            const minimumDriverVersion = Math.max(1, Number(process.env.DRIVER_MIN_VERSION_CODE || 6) || 6);
+            const clientVersion = Number(tokenUser.appVersionCode || 0);
+            if (!Number.isInteger(clientVersion) || clientVersion < minimumDriverVersion) {
+                return reply.code(426).send({
+                    error: 'ACTUALIZACION_OBLIGATORIA',
+                    blocked: true,
+                    minimumVersionCode: minimumDriverVersion,
+                    message: 'Esta versión de la aplicación ya no está habilitada. Actualiza a la versión vigente.'
+                });
+            }
+        }
+
     } else {
         return reply.code(401).send({ error: 'ORIGEN_DE_SESION_INVALIDO' });
     }
@@ -767,6 +782,23 @@ app.post('/api/auth/login', {
     if (!u || !u.activo || !u.password_hash || !(await bcrypt.compare(String(b.password), u.password_hash)))
         return reply.code(401).send({ error: 'CREDENCIALES_INVALIDAS' });
     const user = { id: u.id, cedula: u.cedula, nombre: u.nombre_completo, rol: u.rol, sedeId: u.sede_id, authSource: 'USUARIOS', debeCambiarPassword: !!u.debe_cambiar_password };
+
+    // La APK debe declarar su versionCode. Solo se exige para conductores;
+    // técnicos y demás usuarios conservan el flujo de autenticación actual.
+    if (String(u.rol).toUpperCase() === 'CONDUCTOR') {
+        const minimumDriverVersion = Math.max(1, Number(process.env.DRIVER_MIN_VERSION_CODE || 6) || 6);
+        const appVersionCode = Number(b.appVersionCode || b.versionCode || 0);
+        if (!Number.isInteger(appVersionCode) || appVersionCode < minimumDriverVersion) {
+            return reply.code(426).send({
+                error: 'ACTUALIZACION_OBLIGATORIA',
+                blocked: true,
+                minimumVersionCode: minimumDriverVersion,
+                message: 'Esta versión de la aplicación ya no está habilitada. Actualiza a la versión vigente.'
+            });
+        }
+        user.appVersionCode = appVersionCode;
+    }
+
     return { token: app.jwt.sign(user, { expiresIn: '30d' }), user };
 });
 app.post('/api/auth/change-password', { preHandler: auth }, async (req: any, reply) => {
