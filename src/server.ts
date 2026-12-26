@@ -1062,11 +1062,51 @@ app.post('/api/assistances', { preHandler: [auth, blockGlobalPanelAdmin] }, asyn
     } else if (activeLocations.length > 0) {
         return reply.code(400).send({ error: 'UBICACION_ATENCION_REQUERIDA' });
     }
-    const r = await q(`INSERT INTO asistencias.asistencias
-    (tecnico_id,recurso_id,recurso_otro,observacion,direccion_tecnico,latitud,longitud,estado,sede_id,ubicacion_atencion_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,'NUEVA',$8,$9) RETURNING *`, [req.user.id, b.requestedResourceId || null, b.customResourceText || null, null,
-        b.technicianAddress || null, b.latitude ?? null, b.longitude ?? null, req.user.sedeId, locationId]);
-    return reply.code(201).send({ assistance: r[0] });
+
+    // Serializa las solicitudes de un mismo técnico para evitar duplicados concurrentes.
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query(
+            'SELECT id FROM asistencias.usuarios WHERE id=$1 FOR UPDATE',
+            [req.user.id]
+        );
+
+        const pendiente = await client.query(`
+            SELECT id, estado
+            FROM asistencias.asistencias
+            WHERE tecnico_id=$1
+              AND estado NOT IN ('COMPLETADA', 'CANCELADA')
+            ORDER BY created_at ASC
+            LIMIT 1
+        `, [req.user.id]);
+
+        if (pendiente.rows.length > 0) {
+            await client.query('ROLLBACK');
+            return reply.code(409).send({
+                error: 'TECNICO_TIENE_ASISTENCIA_PENDIENTE',
+                message: 'No puedes solicitar otra asistencia hasta completar o cancelar la asistencia que tienes pendiente.',
+                asistenciaPendiente: {
+                    id: pendiente.rows[0].id,
+                    estado: pendiente.rows[0].estado
+                }
+            });
+        }
+
+        const r = await client.query(`INSERT INTO asistencias.asistencias
+        (tecnico_id,recurso_id,recurso_otro,observacion,direccion_tecnico,latitud,longitud,estado,sede_id,ubicacion_atencion_id)
+        VALUES($1,$2,$3,$4,$5,$6,$7,'NUEVA',$8,$9) RETURNING *`, [
+            req.user.id, b.requestedResourceId || null, b.customResourceText || null, null,
+            b.technicianAddress || null, b.latitude ?? null, b.longitude ?? null, req.user.sedeId, locationId
+        ]);
+        await client.query('COMMIT');
+        return reply.code(201).send({ assistance: r.rows[0] });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+    } finally {
+        client.release();
+    }
 });
 app.get('/api/assistances/mine', { preHandler: auth }, async (req) => {
     if (await isGlobalPanelAdmin(req.user)) return { assistances: [] }; // GLOBAL_ADMIN_EMPTY_ASSISTANCES
