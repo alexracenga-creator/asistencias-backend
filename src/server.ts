@@ -2020,7 +2020,7 @@ async function validarKitPendienteAntesDeEnCamino(client, asistenciaId, conducto
 
     const normalizar = value => String(value || '')
         .normalize('NFD')
-        .replace(/[\\u0300-\\u036f]/g, '')
+        .replace(/[\u0300-\u036f]/g, '')
         .trim()
         .toLowerCase();
 
