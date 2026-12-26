@@ -1963,6 +1963,91 @@ app.post('/api/assistances/:id/kit/resources/cancel', { preHandler: [auth, block
     } catch(error) { await client.query('ROLLBACK'); req.log.error(error); throw error; }
     finally { client.release(); }
 });
+/* BLOQUEO_EN_CAMINO_POR_KIT_PENDIENTE_DE_LIBERAR_V1 */
+async function validarKitPendienteAntesDeEnCamino(client, asistenciaId, conductorId) {
+    if (conductorId == null) return { ok: true };
+
+    const principal = await client.query(`
+        SELECT a.recurso_otro, r.nombre AS recurso_nombre
+        FROM asistencias.asistencias a
+        LEFT JOIN asistencias.recursos r ON r.id = a.recurso_id
+        WHERE a.id = $1
+        LIMIT 1
+    `, [asistenciaId]);
+
+    if (principal.rows.length === 0) return { ok: true };
+    const row = principal.rows[0];
+    if (String(row.recurso_otro || '').trim()) return { ok: true };
+
+    const normalizar = value => String(value || '')
+        .normalize('NFD')
+        .replace(/[\\u0300-\\u036f]/g, '')
+        .trim()
+        .toLowerCase();
+    const nombre = normalizar(row.recurso_nombre);
+    if (!nombre) return { ok: true };
+
+    const recursos = nombre === 'ambas' || nombre === 'ambas escaleras'
+        ? ['escalera de extension', 'escalera de tijera']
+        : [nombre];
+
+    for (const recurso of recursos) {
+        const yaReservadas = await client.query(`
+            SELECT COUNT(*)::int AS total
+            FROM asistencias.conductor_kit_prestamos p
+            JOIN asistencias.conductor_kit_unidades u ON u.id = p.unidad_id
+            JOIN asistencias.conductor_kit_items i ON i.id = u.item_id
+            WHERE p.asistencia_id = $1
+              AND p.estado = 'ACTIVO'
+              AND p.recurso_adicional_id IS NULL
+              AND p.solicitud_id IS NULL
+              AND lower(translate(btrim(i.nombre), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU')) = $2
+        `, [asistenciaId, recurso]);
+        const faltantes = Math.max(0, 1 - Number(yaReservadas.rows[0]?.total || 0));
+        if (faltantes === 0) continue;
+
+        const disponibles = await client.query(`
+            SELECT COUNT(*)::int AS total
+            FROM asistencias.conductor_kit_unidades u
+            JOIN asistencias.conductor_kit_items i ON i.id = u.item_id
+            WHERE i.conductor_id = $1
+              AND lower(translate(btrim(i.nombre), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU')) = $2
+              AND u.estado = 'DISPONIBLE'
+              AND NOT EXISTS (
+                  SELECT 1 FROM asistencias.conductor_kit_prestamos p
+                  WHERE p.unidad_id = u.id AND p.estado = 'ACTIVO'
+              )
+        `, [conductorId, recurso]);
+        if (Number(disponibles.rows[0]?.total || 0) >= faltantes) continue;
+
+        const pendientes = await client.query(`
+            SELECT DISTINCT a.id, a.estado, a.solicitada_at
+            FROM asistencias.conductor_kit_prestamos p
+            JOIN asistencias.conductor_kit_unidades u ON u.id = p.unidad_id
+            JOIN asistencias.conductor_kit_items i ON i.id = u.item_id
+            JOIN asistencias.asistencias a ON a.id = p.asistencia_id
+            WHERE i.conductor_id = $1
+              AND lower(translate(btrim(i.nombre), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU')) = $2
+              AND p.estado = 'ACTIVO'
+              AND a.id <> $3
+              AND a.estado NOT IN ('COMPLETADA', 'CANCELADA')
+            ORDER BY a.solicitada_at, a.id
+        `, [conductorId, recurso, asistenciaId]);
+
+        if (pendientes.rows.length > 0) {
+            return {
+                ok: false,
+                recurso,
+                asistenciasPendientes: pendientes.rows.map(item => ({
+                    id: item.id,
+                    estado: item.estado
+                }))
+            };
+        }
+    }
+
+    return { ok: true };
+}
 app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
     const id = req.params.id, n = String(req.body?.status || '');
     const allowed = ['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'];
@@ -1997,6 +2082,18 @@ app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdm
             return reply.code(403).send({ error: 'ESTADO_NO_PERMITIDO_AL_CONDUCTOR' });
         }
         if (n === 'EN_CAMINO' && a.estado !== 'EN_CAMINO') {
+            if (req.user.rol === 'CONDUCTOR') {
+                const validacionKit = await validarKitPendienteAntesDeEnCamino(c, id, a.conductor_id);
+                if (!validacionKit.ok) {
+                    await c.query('ROLLBACK');
+                    return reply.code(409).send({
+                        error: 'KIT_PENDIENTE_POR_COMPLETAR',
+                        message: `No puedes iniciar esta asistencia porque no tienes disponible ${validacionKit.recurso}. Primero completa las asistencias anteriores que mantienen ese recurso ocupado.`,
+                        recurso: validacionKit.recurso,
+                        asistenciasPendientes: validacionKit.asistenciasPendientes
+                    });
+                }
+            }
             const actorPanelId = req.user.authSource === 'USUARIOS_PANEL' ? req.user.id : null;
             const actorAppId = req.user.authSource === 'USUARIOS' ? req.user.id : null;
             await reservarKitRecursoPrincipalAlEntrarEnCamino(
