@@ -2838,11 +2838,20 @@ app.get('/api/assistances/:id/route-context', { preHandler: [auth, blockGlobalPa
         (req.user.rol === 'GESTOR' && sameId(a.sede_id, req.user.sedeId));
     if (!visible)
         return reply.code(403).send({ error: 'NO_AUTORIZADO' });
+    // La posición debe contar únicamente las asistencias activas que fueron
+    // solicitadas antes que la asistencia actual. Las nuevas asignaciones al
+    // mismo conductor no deben desplazar a técnicos que ya estaban en la cola.
+    // COALESCE evita que solicitada_at NULL se ordene antes que las solicitudes antiguas.
     const prior = await q(`SELECT a.id,a.tecnico_id,t.nombre_completo tecnico_nombre,r.nombre recurso_nombre,a.estado,a.direccion_tecnico
     FROM asistencias.asistencias a JOIN asistencias.usuarios t ON t.id=a.tecnico_id
     LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id
-    WHERE a.conductor_id=$1 AND a.id<>$2 AND a.estado IN('ASIGNADA','ACCEPTED','EN_CAMINO','EN_ASISTENCIA')
-    ORDER BY a.solicitada_at`, [a.conductor_id, id]);
+    WHERE a.conductor_id=$1
+      AND a.id<>$2
+      AND a.estado IN('ASIGNADA','ACCEPTED','EN_CAMINO','EN_ASISTENCIA')
+      AND (COALESCE(a.solicitada_at,a.created_at),a.created_at,a.id)
+          < (COALESCE($3::timestamptz,$4::timestamptz),$4::timestamptz,$2)
+    ORDER BY COALESCE(a.solicitada_at,a.created_at),a.created_at,a.id`,
+    [a.conductor_id, id, a.solicitada_at, a.created_at]);
     const driverGps = a.conductor_id ? (await q(`SELECT latitud latitude,longitud longitude,
       precision_metros AS "precision",velocidad_kmh speed,rumbo_grados heading,registrado_at "recordedAt"
     FROM asistencias.gps_posiciones WHERE usuario_id=$1
