@@ -2959,7 +2959,7 @@ app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, repl
     LEFT JOIN LATERAL (SELECT a.id AS actividad_id,a.tipo,a.descripcion,a.observacion,a.inicio_at AS actividad_inicio_at FROM asistencias.actividades_conductores a
       WHERE a.conductor_id=u.id AND a.fin_at IS NULL
       ORDER BY a.inicio_at DESC LIMIT 1) ac ON true
-    WHERE u.activo=true AND COALESCE(ec.estado,'DISPONIBLE') <> 'FINALIZADO' ${scope}
+    WHERE u.activo=true ${scope}
     ORDER BY u.nombre_completo`, params) };
 });
 app.post('/api/driver/route/admin', { preHandler: auth }, async (req, reply) => {
