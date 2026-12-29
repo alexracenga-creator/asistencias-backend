@@ -2680,18 +2680,13 @@ app.post('/api/technician/unlocated-ladder-marker', { preHandler: [auth, blockGl
         m.latitud AS latitude,m.longitud AS longitude,m.precision_metros,
         m.direccion_tecnico AS technician_address,m.created_at,m.updated_at,
         t.nombre_completo AS technician_name,
-        COALESCE(r.nombre,a.recurso_otro,linked.recurso_otro) AS resource_name,
-        COALESCE(ua.nombre,linked.ubicacion_atencion_nombre) AS ubicacion_atencion_nombre,
-        COALESCE(a.estado,linked.estado) AS assistance_status
+        COALESCE(r.nombre,a.recurso_otro) AS resource_name,
+        ua.nombre AS ubicacion_atencion_nombre,
+        a.estado AS assistance_status
         FROM asistencias.marcadores_escalera_no_localizada m
         JOIN asistencias.usuarios t ON t.id=m.tecnico_id
-        LEFT JOIN asistencias.asistencias a ON a.id=m.asistencia_id
         LEFT JOIN LATERAL (
-            SELECT candidate.id,candidate.estado,candidate.recurso_otro,
-                   candidate.ubicacion_atencion_id,candidate.recurso_id,
-                   COUNT(*) OVER() AS candidate_count,
-                   candidate.id AS unique_candidate_id,
-                   candidate.direccion_tecnico
+            SELECT candidate.id
             FROM asistencias.asistencias candidate
             WHERE m.asistencia_id IS NULL
               AND candidate.tecnico_id=m.tecnico_id
@@ -2699,16 +2694,23 @@ app.post('/api/technician/unlocated-ladder-marker', { preHandler: [auth, blockGl
               AND candidate.estado='NUEVA'
               AND candidate.conductor_id IS NULL
               AND (COALESCE(candidate.solicitada_at,candidate.created_at) AT TIME ZONE 'America/Bogota')::date=(now() AT TIME ZONE 'America/Bogota')::date
+              AND 1=(SELECT COUNT(*) FROM asistencias.asistencias unique_candidate
+                WHERE unique_candidate.tecnico_id=m.tecnico_id
+                  AND unique_candidate.sede_id=m.sede_id
+                  AND unique_candidate.estado='NUEVA'
+                  AND unique_candidate.conductor_id IS NULL
+                  AND (COALESCE(unique_candidate.solicitada_at,unique_candidate.created_at) AT TIME ZONE 'America/Bogota')::date=(now() AT TIME ZONE 'America/Bogota')::date)
             ORDER BY COALESCE(candidate.solicitada_at,candidate.created_at),candidate.created_at,candidate.id
             LIMIT 1
-        ) linked ON linked.candidate_count=1
-        LEFT JOIN asistencias.recursos r ON r.id=COALESCE(a.recurso_id,linked.recurso_id)
-        LEFT JOIN asistencias.ubicaciones_atencion ua ON ua.id=COALESCE(a.ubicacion_atencion_id,linked.ubicacion_atencion_id)
+        ) linked ON true
+        LEFT JOIN asistencias.asistencias a ON a.id=COALESCE(m.asistencia_id,linked.id)
+        LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id
+        LEFT JOIN asistencias.ubicaciones_atencion ua ON ua.id=a.ubicacion_atencion_id
         WHERE m.activo=true
           AND (m.created_at AT TIME ZONE 'America/Bogota')::date=(now() AT TIME ZONE 'America/Bogota')::date
           AND (m.asistencia_id IS NULL OR a.id IS NULL OR (a.conductor_id IS NULL AND a.estado NOT IN ('COMPLETADA','CANCELADA')))
           ${scope}
-        ORDER BY m.created_at DESC`, params);
+        ORDER BY m.created_at DESC`, params);;
     return { markers };
 });
 app.get('/api/driver/dashboard', { preHandler: auth }, async (req, reply) => {
