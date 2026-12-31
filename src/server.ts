@@ -2017,9 +2017,9 @@ app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdm
     const allowed = ['ASIGNADA', 'ACCEPTED', 'EN_CAMINO', 'EN_ASISTENCIA', 'COMPLETADA', 'CANCELADA'];
     if (!allowed.includes(n))
         return reply.code(400).send({ error: 'ESTADO_INVALIDO' });
-    // Solo el rol GESTOR puede cerrar una asistencia como COMPLETADA.
+    // Solo los roles GESTOR y ADMIN pueden cerrar una asistencia como COMPLETADA.
     // La restricción se aplica en backend para cubrir panel y cualquier APK.
-    if (n === 'COMPLETADA' && req.user.rol !== 'GESTOR') {
+    if (n === 'COMPLETADA' && !['GESTOR', 'ADMIN'].includes(String(req.user.rol || '').toUpperCase())) {
         return reply.code(403).send({ error: 'SOLO_GESTOR_PUEDE_COMPLETAR_ASISTENCIA' });
     }
     const c = await pool.connect();
