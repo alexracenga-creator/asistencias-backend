@@ -2303,7 +2303,15 @@ app.post('/api/driver/status', { preHandler: auth }, async (req, reply) => {
            finalizado_at=now(),updated_at=now()`, [req.user.id]);
         }
         else {
-            const activeActivity = (await client.query(`SELECT id FROM asistencias.actividades_conductores
+            // Al volver a DISPONIBLE, cerrar cualquier actividad operativa anterior.
+            // De lo contrario, el endpoint del panel prioriza esa actividad abierta
+            // sobre estado_conductores y sigue mostrando el estado anterior.
+            if (status === 'DISPONIBLE') {
+                await client.query(`UPDATE asistencias.actividades_conductores
+             SET fin_at=now(),updated_at=now()
+             WHERE conductor_id=$1 AND fin_at IS NULL`, [req.user.id]);
+            }
+            const activeActivity = status === 'DISPONIBLE' ? null : (await client.query(`SELECT id FROM asistencias.actividades_conductores
          WHERE conductor_id=$1 AND fin_at IS NULL
          ORDER BY inicio_at DESC LIMIT 1`, [req.user.id])).rows[0];
             await client.query(`INSERT INTO asistencias.estado_conductores
