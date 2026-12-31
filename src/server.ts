@@ -467,44 +467,6 @@ scheduleLunchExpiryCheck().catch((err: any) =>
     app.log.error({ code: err?.code }, 'Error al iniciar programación de vencimiento de almuerzos')
 );
 
-// Programa tareas diarias según la hora de Colombia sin mantener sondeos activos.
-function scheduleDailyBogotaTask(hour: number, minute: number, task: () => Promise<void>, label: string) {
-    const now = new Date();
-    const parts = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'America/Bogota',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hourCycle: 'h23'
-    }).formatToParts(now);
-    const values: any = Object.fromEntries(parts.map(part => [part.type, part.value]));
-    const currentMinutes = Number(values.hour) * 60 + Number(values.minute);
-    const targetMinutes = hour * 60 + minute;
-    const dayOffset = targetMinutes <= currentMinutes ? 1 : 0;
-    const targetUtc = Date.UTC(
-        Number(values.year),
-        Number(values.month) - 1,
-        Number(values.day) + dayOffset,
-        hour + 5,
-        minute,
-        0
-    );
-    const delay = Math.max(1000, targetUtc - now.getTime());
-    const timer = setTimeout(async () => {
-        try {
-            await task();
-        } catch (err: any) {
-            app.log.error({ code: err?.code }, `Error en tarea programada: ${label}`);
-        } finally {
-            scheduleDailyBogotaTask(hour, minute, task, label);
-        }
-    }, delay);
-    timer.unref?.();
-}
-
 let previousDayAssistancesRunning = false;
 
 async function cancelPreviousDayAssistances() {
@@ -626,7 +588,6 @@ cancelPreviousDayAssistances().catch((err) => {
     );
 });
 
-scheduleDailyBogotaTask(0, 0, cancelPreviousDayAssistances, 'cancelación de asistencias de días anteriores');
 
 app.post('/internal/jobs/cancel-previous-day-assistances', async (req, reply) => {
     const expected = process.env.JWT_SECRET || '';
