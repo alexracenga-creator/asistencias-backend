@@ -627,6 +627,28 @@ cancelPreviousDayAssistances().catch((err) => {
 });
 
 scheduleDailyBogotaTask(0, 0, cancelPreviousDayAssistances, 'cancelación de asistencias de días anteriores');
+
+app.post('/internal/jobs/cancel-previous-day-assistances', async (req, reply) => {
+    const expected = process.env.JWT_SECRET || '';
+    const supplied = String(req.headers['x-daily-job-token'] || '');
+    const expectedBuffer = Buffer.from(expected);
+    const suppliedBuffer = Buffer.from(supplied);
+    if (!expected || expectedBuffer.length !== suppliedBuffer.length ||
+        !timingSafeEqual(expectedBuffer, suppliedBuffer)) {
+        return reply.code(404).send({ error: 'NOT_FOUND' });
+    }
+    if (previousDayAssistancesRunning) {
+        return reply.code(409).send({ ok: false, skipped: true, reason: 'JOB_ALREADY_RUNNING' });
+    }
+    try {
+        await cancelPreviousDayAssistances();
+        return { ok: true, job: 'cancel-previous-day-assistances' };
+    } catch (err: any) {
+        app.log.error({ code: err?.code }, 'Falló la tarea programada de cancelación diaria');
+        return reply.code(500).send({ ok: false, error: 'DAILY_JOB_FAILED' });
+    }
+});
+
 const STATUS_FLOW = { NUEVA: ['ASIGNADA', 'ACCEPTED', 'CANCELADA'], ASIGNADA: ['EN_CAMINO', 'CANCELADA', 'ACCEPTED'], ACCEPTED: ['EN_CAMINO', 'CANCELADA', 'ASIGNADA'], EN_CAMINO: ['EN_ASISTENCIA', 'CANCELADA'], EN_ASISTENCIA: ['COMPLETADA', 'CANCELADA'], COMPLETADA: [], CANCELADA: [] };
 function sameId(a, b) { return Number(a) === Number(b); }
 app.get('/health', async () => ({ ok: true, service: 'backend-asistencias' }));
