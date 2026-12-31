@@ -2477,6 +2477,13 @@ app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, 
     const b = req.body, lat = Number(b?.latitude), lon = Number(b?.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lon))
         return reply.code(400).send({ error: 'COORDENADAS_INVALIDAS' });
+    const route = await q(`
+        SELECT 1 FROM asistencias.estado_conductores
+        WHERE conductor_id=$1 AND ruta_activa=TRUE
+          AND ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date
+        LIMIT 1
+    `, [req.user.id]);
+    if (!route.length) return { location: null, ignored: true, reason: 'RUTA_NO_ACTIVA' };
     const r = await q(`INSERT INTO asistencias.gps_posiciones(usuario_id,asistencia_id,latitud,longitud,precision_metros,velocidad_kmh,rumbo_grados,registrado_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,now()) RETURNING *`, [req.user.id, b.assistance_id || b.assistanceId || null, lat, lon, (b.accuracy_m ?? b.accuracy ?? null), (b.speed_kmh ?? b.speed ?? null), b.heading || null]);
     return { location: r[0] };
@@ -2603,31 +2610,22 @@ app.get('/api/driver/dashboard', { preHandler: auth }, async (req, reply) => {
     FROM asistencias.asistencias a LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id LEFT JOIN asistencias.ubicaciones_atencion ua ON ua.id=a.ubicacion_atencion_id
     LEFT JOIN asistencias.usuarios t ON t.id=a.tecnico_id
     WHERE a.conductor_id=$1 AND (COALESCE(a.solicitada_at,a.created_at) AT TIME ZONE 'America/Bogota')::date = (now() AT TIME ZONE 'America/Bogota')::date ORDER BY a.created_at DESC`, [req.user.id]);
-    const available = await q(`SELECT a.*,ua.nombre AS ubicacion_atencion_nombre,r.nombre recurso_nombre,r.nombre resource,t.nombre_completo tecnico_nombre,t.nombre_completo technician_name,
+    const driverState = (await q(`
+        SELECT estado, COALESCE(ruta_activa AND ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date,false) AS route_active
+        FROM asistencias.estado_conductores WHERE conductor_id=$1 LIMIT 1
+    `, [req.user.id]))[0];
+    const routeActive = driverState?.route_active === true;
+    const available = routeActive ? await q(`SELECT a.*,ua.nombre AS ubicacion_atencion_nombre,r.nombre recurso_nombre,r.nombre resource,t.nombre_completo tecnico_nombre,t.nombre_completo technician_name,
     t.telefono tecnico_telefono,t.telefono technician_phone,a.direccion_tecnico technician_address,
     a.latitud latitude,a.longitud longitude,a.solicitada_at requested_at,a.estado status
     FROM asistencias.asistencias a LEFT JOIN asistencias.recursos r ON r.id=a.recurso_id LEFT JOIN asistencias.ubicaciones_atencion ua ON ua.id=a.ubicacion_atencion_id
     LEFT JOIN asistencias.usuarios t ON t.id=a.tecnico_id
     WHERE a.estado='NUEVA' AND a.sede_id=$1 AND (COALESCE(a.solicitada_at,a.created_at) AT TIME ZONE 'America/Bogota')::date = (now() AT TIME ZONE 'America/Bogota')::date
     AND NOT EXISTS(SELECT 1 FROM asistencias.asistencia_asignaciones x WHERE x.asistencia_id=a.id AND x.activo=true)
-    AND EXISTS (
-        SELECT 1 FROM asistencias.estado_conductores ec
-        WHERE ec.conductor_id=$2
-          AND ec.ruta_activa=true
-          AND ec.ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date
-    )
-    ORDER BY a.created_at`, [req.user.sedeId, req.user.id]);
+    ORDER BY a.created_at`, [req.user.sedeId]) : [];
     const lunch = (await q(`SELECT *,EXTRACT(EPOCH FROM (COALESCE(fin_at,now())-inicio_at))/60 AS minutos_transcurridos
     FROM asistencias.almuerzos WHERE conductor_id=$1 AND (inicio_at AT TIME ZONE 'America/Bogota')::date = (now() AT TIME ZONE 'America/Bogota')::date ORDER BY (fin_at IS NULL) DESC, inicio_at DESC LIMIT 1`, [req.user.id]))[0] || null;
-    const driverState = (await q(`
-        SELECT estado,
-        COALESCE(ruta_activa AND ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date,false) AS route_active
-        FROM asistencias.estado_conductores
-        WHERE conductor_id=$1 LIMIT 1
-    `, [req.user.id]))[0];
-
     const driverStatus = driverState?.estado || 'NO_INICIADO';
-    const routeActive = driverState?.route_active || false;
     return { assignments: mine, assistances: mine, available, lunch, driver_status: driverStatus, route_active: routeActive };
 });
 app.get('/api/locations/drivers/technician', { preHandler: auth }, async (req, reply) => {
