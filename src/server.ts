@@ -2038,7 +2038,8 @@ app.post('/api/assistances/:id/status', { preHandler: [auth, blockGlobalPanelAdm
             await c.query('ROLLBACK');
             return reply.code(403).send({ error: 'NO_AUTORIZADO' });
         }
-        if (!STATUS_FLOW[a.estado]?.includes(n)) {
+        const puedeReabrirCompletada = a.estado === 'COMPLETADA' && ['GESTOR', 'ADMIN'].includes(String(req.user.rol || '').toUpperCase());
+        if (!puedeReabrirCompletada && !STATUS_FLOW[a.estado]?.includes(n)) {
             await c.query('ROLLBACK');
             return reply.code(409).send({ error: 'TRANSICION_ESTADO_NO_PERMITIDA', estadoActual: a.estado, estadoSolicitado: n });
         }
