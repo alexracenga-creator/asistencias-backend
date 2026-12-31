@@ -2350,11 +2350,6 @@ app.post('/api/driver/assistances/:id/status', { preHandler: [auth, blockGlobalP
     if (n === 'ASIGNADA' || n === 'ACCEPTED')
         return reply.code(409).send({ error: 'ESTADO_INICIAL_NO_APLICA_AL_CONDUCTOR' });
 
-    // El conductor puede actualizar el avance, pero nunca completar la asistencia.
-    if (n === 'COMPLETADA') {
-        return reply.code(403).send({ error: 'SOLO_GESTOR_PUEDE_COMPLETAR_ASISTENCIA' });
-    }
-
     const arrivalGps = n === 'EN_ASISTENCIA' ? {
         lat: Number(req.body?.latitude),
         lon: Number(req.body?.longitude),
