@@ -1,4 +1,4 @@
-const backendUrl = (process.env.BACKEND_URL || '').replace(/\\/+$/, '');
+const backendUrl = (process.env.BACKEND_URL || '').replace(/\/+$/, '');
 const token = process.env.DAILY_JOB_TOKEN || '';
 
 if (!backendUrl || !token) {
@@ -28,8 +28,6 @@ for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       break;
     }
 
-    // Al despertar desde sleep, PostgreSQL puede tardar unos segundos en aceptar conexiones.
-    // Reintentar solo errores transitorios del servidor; no repetir errores de autenticación/cliente.
     if (![500, 502, 503, 504].includes(response.status) || attempt === maxAttempts) {
       process.exitCode = 1;
       break;
