@@ -2750,24 +2750,17 @@ app.get('/api/locations/drivers/technician', { preHandler: auth }, async (req, r
     ) a ON true
     LEFT JOIN LATERAL (
       SELECT
-        (SELECT x.inicio_at FROM asistencias.almuerzos x
-         WHERE x.conductor_id=c.id
-           AND (x.inicio_at AT TIME ZONE 'America/Bogota')::date=(now() AT TIME ZONE 'America/Bogota')::date
-         ORDER BY (x.fin_at IS NULL) DESC,x.inicio_at DESC LIMIT 1) AS inicio_almuerzo,
-        (SELECT x.fin_at FROM asistencias.almuerzos x
-         WHERE x.conductor_id=c.id
-           AND (x.inicio_at AT TIME ZONE 'America/Bogota')::date=(now() AT TIME ZONE 'America/Bogota')::date
-         ORDER BY (x.fin_at IS NULL) DESC,x.inicio_at DESC LIMIT 1) AS fin_almuerzo,
-        COALESCE((SELECT SUM(CASE
+        (array_agg(x.inicio_at ORDER BY (x.fin_at IS NULL) DESC,x.inicio_at DESC))[1] AS inicio_almuerzo,
+        (array_agg(x.fin_at ORDER BY (x.fin_at IS NULL) DESC,x.inicio_at DESC))[1] AS fin_almuerzo,
+        COALESCE(SUM(CASE
           WHEN x.fin_at IS NULL THEN GREATEST(0,EXTRACT(EPOCH FROM (now()-x.inicio_at))/60)
           ELSE COALESCE(x.duracion_minutos,0)
-          END)
-          FROM asistencias.almuerzos x
-          WHERE x.conductor_id=c.id
-            AND (x.inicio_at AT TIME ZONE 'America/Bogota')::date=(now() AT TIME ZONE 'America/Bogota')::date),0) AS minutos_consumidos_almuerzo,
-        EXISTS(SELECT 1 FROM asistencias.almuerzos x
-          WHERE x.conductor_id=c.id AND x.fin_at IS NULL
-            AND (x.inicio_at AT TIME ZONE 'America/Bogota')::date=(now() AT TIME ZONE 'America/Bogota')::date) AS almuerzo_activo
+          END),0) AS minutos_consumidos_almuerzo,
+        COALESCE(BOOL_OR(x.fin_at IS NULL),false) AS almuerzo_activo
+      FROM asistencias.almuerzos x
+      WHERE x.conductor_id=c.id
+        AND x.inicio_at >= ((now() AT TIME ZONE 'America/Bogota')::date::timestamp AT TIME ZONE 'America/Bogota')
+        AND x.inicio_at < (((now() AT TIME ZONE 'America/Bogota')::date + 1)::timestamp AT TIME ZONE 'America/Bogota')
     ) alm ON true
     LEFT JOIN asistencias.vehiculo_conductores vc
       ON vc.conductor_id=c.id AND vc.hasta_at IS NULL
