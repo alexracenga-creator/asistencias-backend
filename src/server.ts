@@ -581,13 +581,8 @@ async function cancelPreviousDayAssistances() {
     }
 }
 
-cancelPreviousDayAssistances().catch((err) => {
-    app.log.error(
-        { code: err?.code },
-        'Error en la cancelaciÃƒÂ³n automÃƒÂ¡tica de asistencias antiguas'
-    );
-});
-
+// La cancelación diaria se ejecuta exclusivamente desde Railway Cron.
+// Evita competir con el cron cuando el backend se reinicia.
 
 app.post('/internal/jobs/cancel-previous-day-assistances', async (req, reply) => {
     const expected = process.env.JWT_SECRET || '';
