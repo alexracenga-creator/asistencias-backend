@@ -2566,7 +2566,7 @@ app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, 
             SELECT 1
             FROM asistencias.estado_conductores ec
             CROSS JOIN driver_lock
-            WHERE ec.conductor_id = $1
+            WHERE ec.conductor_id = $1::bigint
               AND ec.ruta_activa = TRUE
               AND ec.ruta_fecha = (now() AT TIME ZONE 'America/Bogota')::date
         ),
@@ -2574,13 +2574,13 @@ app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, 
             SELECT 1
             FROM asistencias.gps_posiciones gp
             CROSS JOIN driver_lock
-            WHERE gp.usuario_id = $1
+            WHERE gp.usuario_id = $1::bigint
               AND gp.registrado_at >= now() - interval '30 seconds'
             LIMIT 1
         )
         INSERT INTO asistencias.gps_posiciones
             (usuario_id,asistencia_id,latitud,longitud,precision_metros,velocidad_kmh,rumbo_grados,registrado_at)
-        SELECT $1,$2,$3,$4,$5,$6,$7,now()
+        SELECT $1::bigint,$2,$3,$4,$5,$6,$7,now()
         WHERE EXISTS (SELECT 1 FROM active_route)
           AND NOT EXISTS (SELECT 1 FROM recent_position)
         RETURNING *
