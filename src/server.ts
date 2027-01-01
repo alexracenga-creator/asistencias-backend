@@ -1201,17 +1201,26 @@ app.post('/api/assistances/:id/assign', { preHandler: [auth, blockGlobalPanelAdm
         const actividad = await c.query(`
             SELECT tipo
             FROM asistencias.actividades_conductores
-            WHERE conductor_id=$1 AND fin_at IS NULL
+            WHERE conductor_id=$1
+              AND fin_at IS NULL
+              AND UPPER(TRIM(COALESCE(tipo, ''))) NOT IN ('DISPONIBLE', 'ALMUERZO')
             LIMIT 1
         `, [cid]);
 
         if (actividad.rows[0] &&
             !['DISPONIBLE', 'ALMUERZO'].includes(actividad.rows[0].tipo)) {
-            const tipoActividadOriginal = String(actividad.rows[0].tipo || '').trim().toUpperCase().replace(/\\s+/g, '_');
-            // Unificar las variantes históricas de OTRA ACTIVIDAD para activar la confirmación del gestor.
+            const tipoActividadOriginal = String(actividad.rows[0].tipo || '')
+                .trim()
+                .toUpperCase()
+                .normalize('NFD')
+                .replace(/[\\u0300-\\u036f]/g, '')
+                .replace(/[\\s-]+/g, '_');
+            // Normalizar variantes históricas para que la regla sea igual para todos los conductores.
             const tipoActividad = ['OTRA_ACTIVIDAD', 'OTRA'].includes(tipoActividadOriginal)
                 ? 'OTRA'
-                : tipoActividadOriginal;
+                : ['MANTENIMIENTO', 'MANTENIMIENTO_VEHICULO', 'MANTENIMIENTO_DE_VEHICULO'].includes(tipoActividadOriginal)
+                    ? 'MANTENIMIENTO_VEHICULO'
+                    : tipoActividadOriginal;
             // OTRA puede autorizarse excepcionalmente desde el panel, con confirmación explícita del gestor.
             const autorizaOtraActividad =
                 ['OTRA', 'MANTENIMIENTO_VEHICULO'].includes(tipoActividad) &&
