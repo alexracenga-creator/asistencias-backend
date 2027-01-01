@@ -1,4 +1,5 @@
-const backendUrl = (process.env.BACKEND_URL || '').replace(/\\/+$/, '');
+let backendUrl = process.env.BACKEND_URL || '';
+while (backendUrl.endsWith('/')) backendUrl = backendUrl.slice(0, -1);
 const token = process.env.DAILY_JOB_TOKEN || '';
 
 if (!backendUrl || !token) {
@@ -28,13 +29,13 @@ for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       break;
     }
 
-    // El backend ya está ejecutando esta tarea: no es un fallo del cron.
     let payload = null;
     try {
       payload = JSON.parse(body);
     } catch {
       // Una respuesta no JSON no se considera una ejecución omitida.
     }
+
     if (response.status === 409 && payload?.skipped === true && payload?.reason === 'JOB_ALREADY_RUNNING') {
       console.log('La tarea ya está en ejecución en el backend; se considera omitida correctamente.');
       process.exitCode = 0;
