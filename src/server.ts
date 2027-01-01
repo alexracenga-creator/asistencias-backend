@@ -2859,6 +2859,31 @@ app.get('/api/assistances/:id/route-context', { preHandler: [auth, blockGlobalPa
     };
 });
 // Consulta de posiciones de conductores para gestor (su sede) y administrador nacional.
+// Cache breve y deduplicación concurrente para el snapshot de conductores del panel.
+// Reduce lecturas repetidas cuando el sondeo y los eventos SSE coinciden.
+const DRIVER_MANAGER_CACHE_TTL_MS = 2000;
+const driverManagerCache = new Map<string, { expiresAt: number; value: any }>();
+const driverManagerPending = new Map<string, Promise<any>>();
+async function getCachedDriverManagerSnapshot(key: string, loader: () => Promise<any>) {
+    const now = Date.now();
+    const cached = driverManagerCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.value;
+    if (cached) driverManagerCache.delete(key);
+    const pending = driverManagerPending.get(key);
+    if (pending) return pending;
+    const promise = loader().then(value => {
+        driverManagerCache.set(key, { expiresAt: Date.now() + DRIVER_MANAGER_CACHE_TTL_MS, value });
+        if (driverManagerCache.size > 500) {
+            const current = Date.now();
+            for (const [cacheKey, entry] of driverManagerCache) {
+                if (entry.expiresAt <= current) driverManagerCache.delete(cacheKey);
+            }
+        }
+        return value;
+    }).finally(() => driverManagerPending.delete(key));
+    driverManagerPending.set(key, promise);
+    return promise;
+}
 app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, reply) => {
     if (req.user.rol !== 'GESTOR' && req.user.rol !== 'ADMIN')
         return reply.code(403).send({ error: 'NO_AUTORIZADO' });
@@ -2871,7 +2896,8 @@ app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, repl
         params.push(req.user.sedeId);
         scope = 'AND u.sede_id=$1';
     }
-    return { drivers: await q(`SELECT u.id,u.cedula,u.nombre_completo nombre,u.telefono,u.sede_id,
+    const cacheKey = [req.user.rol, req.user.scope, req.user.sedeId ?? 'all', globalAdmin ? 'global' : 'scoped'].join(':');
+    return getCachedDriverManagerSnapshot(cacheKey, async () => ({ drivers: await q(`SELECT u.id,u.cedula,u.nombre_completo nombre,u.telefono,u.sede_id,
       v.placa,g.latitud,g.longitud,g.precision_metros,g.velocidad_kmh,g.rumbo_grados,
       g.registrado_at,CASE WHEN ac.actividad_id IS NOT NULL THEN ac.tipo ELSE COALESCE(ec.estado,'DISPONIBLE') END AS estado,
       ac.actividad_id,ac.actividad_inicio_at,
@@ -2929,7 +2955,7 @@ app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, repl
       WHERE a.conductor_id=u.id AND a.fin_at IS NULL
       ORDER BY a.inicio_at DESC LIMIT 1) ac ON true
     WHERE u.activo=true ${scope}
-    ORDER BY u.nombre_completo`, params) };
+    ORDER BY u.nombre_completo`, params) }));
 });
 app.post('/api/driver/status/admin', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
     const user = req.user;
