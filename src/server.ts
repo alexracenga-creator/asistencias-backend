@@ -1210,7 +1210,7 @@ app.post('/api/assistances/:id/assign', { preHandler: [auth, blockGlobalPanelAdm
             const tipoActividad = String(actividad.rows[0].tipo || '').toUpperCase();
             // OTRA puede autorizarse excepcionalmente desde el panel, con confirmación explícita del gestor.
             const autorizaOtraActividad =
-                tipoActividad === 'OTRA' &&
+                ['OTRA', 'MANTENIMIENTO_VEHICULO'].includes(tipoActividad) &&
                 req.body?.confirmOtherActivity === true &&
                 req.user.authSource === 'USUARIOS_PANEL' &&
                 roles(req, ['GESTOR', 'ADMIN']);
@@ -1219,7 +1219,7 @@ app.post('/api/assistances/:id/assign', { preHandler: [auth, blockGlobalPanelAdm
                 return reply.code(409).send({
                     error: 'CONDUCTOR_EN_ACTIVIDAD',
                     actividad: tipoActividad,
-                    requiereConfirmacion: tipoActividad === 'OTRA'
+                    requiereConfirmacion: ['OTRA', 'MANTENIMIENTO_VEHICULO'].includes(tipoActividad)
                 });
             }
         }
