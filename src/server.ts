@@ -2557,19 +2557,35 @@ app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, 
     if (!Number.isFinite(lat) || !Number.isFinite(lon))
         return reply.code(400).send({ error: 'COORDENADAS_INVALIDAS' });
     const r = await q(`
+        WITH driver_lock AS MATERIALIZED (
+            SELECT pg_advisory_xact_lock(
+                hashtext('gps-driver:' || $1::text)::bigint
+            )
+        ),
+        active_route AS MATERIALIZED (
+            SELECT 1
+            FROM asistencias.estado_conductores ec
+            CROSS JOIN driver_lock
+            WHERE ec.conductor_id = $1
+              AND ec.ruta_activa = TRUE
+              AND ec.ruta_fecha = (now() AT TIME ZONE 'America/Bogota')::date
+        ),
+        recent_position AS MATERIALIZED (
+            SELECT 1
+            FROM asistencias.gps_posiciones gp
+            CROSS JOIN driver_lock
+            WHERE gp.usuario_id = $1
+              AND gp.registrado_at >= now() - interval '30 seconds'
+            LIMIT 1
+        )
         INSERT INTO asistencias.gps_posiciones
             (usuario_id,asistencia_id,latitud,longitud,precision_metros,velocidad_kmh,rumbo_grados,registrado_at)
         SELECT $1,$2,$3,$4,$5,$6,$7,now()
-        WHERE EXISTS (
-            SELECT 1
-            FROM asistencias.estado_conductores
-            WHERE conductor_id=$1
-              AND ruta_activa=TRUE
-              AND ruta_fecha=(now() AT TIME ZONE 'America/Bogota')::date
-        )
+        WHERE EXISTS (SELECT 1 FROM active_route)
+          AND NOT EXISTS (SELECT 1 FROM recent_position)
         RETURNING *
     `, [req.user.id, b.assistance_id || b.assistanceId || null, lat, lon, (b.accuracy_m ?? b.accuracy ?? null), (b.speed_kmh ?? b.speed ?? null), b.heading || null]);
-    if (!r.length) return { location: null, ignored: true, reason: 'RUTA_NO_ACTIVA' };
+    if (!r.length) return { location: null, ignored: true, reason: 'RUTA_NO_ACTIVA_O_INTERVALO_MINIMO_30S' };
     return { location: r[0] };
 });
 // Ruta adicional para la APK tÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©cnica. Se agrega sin alterar las rutas existentes.
