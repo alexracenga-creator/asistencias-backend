@@ -1207,11 +1207,21 @@ app.post('/api/assistances/:id/assign', { preHandler: [auth, blockGlobalPanelAdm
 
         if (actividad.rows[0] &&
             !['DISPONIBLE', 'ALMUERZO'].includes(actividad.rows[0].tipo)) {
-            await c.query('ROLLBACK');
-            return reply.code(409).send({
-                error: 'CONDUCTOR_EN_ACTIVIDAD',
-                actividad: actividad.rows[0].tipo
-            });
+            const tipoActividad = String(actividad.rows[0].tipo || '').toUpperCase();
+            // OTRA puede autorizarse excepcionalmente desde el panel, con confirmación explícita del gestor.
+            const autorizaOtraActividad =
+                tipoActividad === 'OTRA' &&
+                req.body?.confirmOtherActivity === true &&
+                req.user.authSource === 'USUARIOS_PANEL' &&
+                roles(req, ['GESTOR', 'ADMIN']);
+            if (!autorizaOtraActividad) {
+                await c.query('ROLLBACK');
+                return reply.code(409).send({
+                    error: 'CONDUCTOR_EN_ACTIVIDAD',
+                    actividad: tipoActividad,
+                    requiereConfirmacion: tipoActividad === 'OTRA'
+                });
+            }
         }
 
         // Verificar si la escalera ya estÃƒÂ¡ asignada a otro conductor.
