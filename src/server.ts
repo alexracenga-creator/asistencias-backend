@@ -368,11 +368,30 @@ app.get('/api/realtime/events', { preHandler: auth }, async (req: any, reply: an
         'X-Accel-Buffering': 'no'
     });
     raw.write('retry: 3000\n: connected\n\n');
-    const client = { raw, sedeId: req.user?.sedeId ?? null };
+    const connectedAt = Date.now();
+    const client = { raw, sedeId: req.user?.sedeId ?? null, connectedAt };
     realtimeClients.add(client);
+    app.log.info({
+        activeSseConnections: realtimeClients.size
+    }, 'SSE realtime connection opened');
+
     const heartbeat = setInterval(() => {
-        try { raw.write(`: ping ${Date.now()}\n\n`); } catch { clearInterval(heartbeat); realtimeClients.delete(client); }
-    }, 60000);    raw.on('close', () => { clearInterval(heartbeat); realtimeClients.delete(client); });
+        try {
+            raw.write(`: ping ${Date.now()}\\n\\n`);
+        } catch {
+            clearInterval(heartbeat);
+            realtimeClients.delete(client);
+        }
+    }, 60000);
+
+    raw.on('close', () => {
+        clearInterval(heartbeat);
+        realtimeClients.delete(client);
+        app.log.info({
+            connectionDurationMs: Date.now() - connectedAt,
+            activeSseConnections: realtimeClients.size
+        }, 'SSE realtime connection closed');
+    });
 });
 app.addHook('onResponse', async (req: any, reply: any) => {
     if (reply.statusCode >= 400 || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return;
