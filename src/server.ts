@@ -2550,12 +2550,26 @@ app.post('/api/driver/assistances/:id/status', { preHandler: [auth, blockGlobalP
         c.release();
     }
 });
+// Throttle local de escrituras GPS: evita consultar PostgreSQL en cada ping
+// repetido dentro de la ventana de 30 s. PostgreSQL sigue siendo la autoridad
+// para concurrencia entre réplicas y para el primer registro de cada conductor.
+const recentGpsAcceptedAt = new Map<string, number>();
+const GPS_WRITE_INTERVAL_MS = 30_000;
+
 app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
     if (req.user.rol !== 'CONDUCTOR')
         return reply.code(403).send({ error: 'PERMISO_DENEGADO' });
     const b = req.body, lat = Number(b?.latitude), lon = Number(b?.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lon))
         return reply.code(400).send({ error: 'COORDENADAS_INVALIDAS' });
+
+    const driverKey = String(req.user.id);
+    const nowMs = Date.now();
+    const lastAcceptedAt = recentGpsAcceptedAt.get(driverKey);
+    if (lastAcceptedAt != null && nowMs - lastAcceptedAt < GPS_WRITE_INTERVAL_MS) {
+        return { location: null, ignored: true, reason: 'INTERVALO_MINIMO_30S' };
+    }
+
     const r = await q(`
         WITH driver_lock AS MATERIALIZED (
             SELECT pg_advisory_xact_lock(
@@ -2586,6 +2600,13 @@ app.post('/api/driver/location', { preHandler: [auth, blockGlobalPanelAdmin] }, 
         RETURNING *
     `, [req.user.id, b.assistance_id || b.assistanceId || null, lat, lon, (b.accuracy_m ?? b.accuracy ?? null), (b.speed_kmh ?? b.speed ?? null), b.heading || null]);
     if (!r.length) return { location: null, ignored: true, reason: 'RUTA_NO_ACTIVA_O_INTERVALO_MINIMO_30S' };
+
+    recentGpsAcceptedAt.set(driverKey, nowMs);
+    if (recentGpsAcceptedAt.size > 5000) {
+        for (const [key, acceptedAt] of recentGpsAcceptedAt) {
+            if (nowMs - acceptedAt >= GPS_WRITE_INTERVAL_MS) recentGpsAcceptedAt.delete(key);
+        }
+    }
     return { location: r[0] };
 });
 // Ruta adicional para la APK tÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©cnica. Se agrega sin alterar las rutas existentes.
