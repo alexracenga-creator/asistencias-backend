@@ -5042,9 +5042,31 @@ app.get('/api/app-updates/:app', async (req: any, reply: any) => {
     });
 });
 
-app.setErrorHandler((e, _r, reply) => {
-    const error = e as Error & { statusCode?: number; code?: string };
-    app.log.error({ statusCode: error.statusCode, code: error.code }, 'Error interno');
+app.setErrorHandler((e, request, reply) => {
+    const error = e as Error & {
+        statusCode?: number;
+        code?: string;
+        schema?: string;
+        table?: string;
+        column?: string;
+        routine?: string;
+        position?: string;
+        severity?: string;
+    };
+    // Diagnóstico acotado: no registrar cuerpo, coordenadas, tokens ni parámetros SQL.
+    app.log.error({
+        requestId: request.id,
+        route: request.routeOptions.url,
+        statusCode: error.statusCode,
+        code: error.code,
+        message: error.message,
+        schema: error.schema,
+        table: error.table,
+        column: error.column,
+        routine: error.routine,
+        position: error.position,
+        severity: error.severity
+    }, 'Error interno');
 
     if (error.statusCode === 429) {
         return reply.code(429).send({
