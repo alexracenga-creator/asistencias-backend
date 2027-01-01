@@ -1207,7 +1207,11 @@ app.post('/api/assistances/:id/assign', { preHandler: [auth, blockGlobalPanelAdm
 
         if (actividad.rows[0] &&
             !['DISPONIBLE', 'ALMUERZO'].includes(actividad.rows[0].tipo)) {
-            const tipoActividad = String(actividad.rows[0].tipo || '').toUpperCase();
+            const tipoActividadOriginal = String(actividad.rows[0].tipo || '').trim().toUpperCase().replace(/\\s+/g, '_');
+            // Unificar las variantes históricas de OTRA ACTIVIDAD para activar la confirmación del gestor.
+            const tipoActividad = ['OTRA_ACTIVIDAD', 'OTRA'].includes(tipoActividadOriginal)
+                ? 'OTRA'
+                : tipoActividadOriginal;
             // OTRA puede autorizarse excepcionalmente desde el panel, con confirmación explícita del gestor.
             const autorizaOtraActividad =
                 ['OTRA', 'MANTENIMIENTO_VEHICULO'].includes(tipoActividad) &&
