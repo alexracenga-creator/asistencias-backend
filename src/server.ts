@@ -1198,12 +1198,24 @@ app.post('/api/assistances/:id/assign', { preHandler: [auth, blockGlobalPanelAdm
             return reply.code(409).send({ error: 'RUTA_CONDUCTOR_NO_ACTIVA' });
         }
 
+        // La actividad operativa puede estar registrada en actividades_conductores
+        // o directamente en estado_conductores. Consultar ambas fuentes evita que
+        // cualquier estado elegido desde el panel se salte la advertencia.
         const actividad = await c.query(`
             SELECT tipo
-            FROM asistencias.actividades_conductores
-            WHERE conductor_id=$1
-              AND fin_at IS NULL
-              AND UPPER(TRIM(COALESCE(tipo, ''))) NOT IN ('DISPONIBLE', 'ALMUERZO')
+            FROM (
+                SELECT ac.tipo, 1 AS prioridad
+                FROM asistencias.actividades_conductores ac
+                WHERE ac.conductor_id=$1
+                  AND ac.fin_at IS NULL
+                  AND UPPER(TRIM(COALESCE(ac.tipo, ''))) NOT IN ('DISPONIBLE', 'ALMUERZO')
+                UNION ALL
+                SELECT ec.estado AS tipo, 2 AS prioridad
+                FROM asistencias.estado_conductores ec
+                WHERE ec.conductor_id=$1
+                  AND UPPER(TRIM(COALESCE(ec.estado, ''))) NOT IN ('', 'DISPONIBLE', 'ALMUERZO')
+            ) actividades_activas
+            ORDER BY prioridad
             LIMIT 1
         `, [cid]);
 
