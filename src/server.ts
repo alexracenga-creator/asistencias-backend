@@ -2908,6 +2908,72 @@ app.get('/api/locations/drivers/manager', { preHandler: auth }, async (req, repl
     WHERE u.activo=true ${scope}
     ORDER BY u.nombre_completo`, params) };
 });
+app.post('/api/driver/status/admin', { preHandler: [auth, blockGlobalPanelAdmin] }, async (req, reply) => {
+    const user = req.user;
+    const role = String(user.rol || '').toUpperCase();
+    if (user.scope !== 'PANEL' || !['ADMIN', 'GESTOR'].includes(role))
+        return reply.code(403).send({ error: 'SOLO_GESTORES_Y_ADMINISTRADORES' });
+    if (!user.sedeId)
+        return reply.code(403).send({ error: 'SEDE_NO_ASIGNADA' });
+
+    const conductorId = String(req.body?.conductorId || '').trim();
+    const status = String(req.body?.status || '').trim().toUpperCase();
+    const allowed = ['DISPONIBLE', 'OTRA_ACTIVIDAD', 'VEHICULO_VARADO'];
+    if (!/^[1-9]\\d*$/.test(conductorId) || !Number.isSafeInteger(Number(conductorId)) || !allowed.includes(status))
+        return reply.code(400).send({ error: 'DATOS_DE_ESTADO_INVALIDOS', allowed });
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const conductor = (await client.query(`
+            SELECT u.id, u.sede_id
+            FROM asistencias.usuarios u
+            JOIN asistencias.roles r ON r.id=u.rol_id
+            WHERE u.id=$1 AND u.activo=TRUE AND u.sede_id=$2 AND r.codigo='CONDUCTOR'
+            FOR UPDATE
+        `, [conductorId, user.sedeId])).rows[0];
+        if (!conductor) {
+            await client.query('ROLLBACK');
+            return reply.code(404).send({ error: 'CONDUCTOR_NO_ENCONTRADO_O_FUERA_DE_SEDE' });
+        }
+
+        await client.query(`
+            UPDATE asistencias.actividades_conductores
+            SET fin_at=now(), updated_at=now()
+            WHERE conductor_id=$1 AND fin_at IS NULL
+        `, [conductorId]);
+
+        if (status === 'OTRA_ACTIVIDAD') {
+            const actor = (await client.query(
+                'SELECT id FROM asistencias.usuarios WHERE cedula=$1 AND activo=TRUE LIMIT 1',
+                [String(user.username || user.cedula || '')]
+            )).rows[0];
+            await client.query(`
+                INSERT INTO asistencias.actividades_conductores
+                    (conductor_id,sede_id,tipo,descripcion,inicio_at,creado_por)
+                VALUES ($1,$2,'OTRA','Estado establecido desde el panel de gestión',now(),$3)
+            `, [conductorId, conductor.sede_id, actor?.id || null]);
+        }
+
+        await client.query(`
+            INSERT INTO asistencias.estado_conductores
+                (conductor_id,estado,actividad_id,actualizado_at,finalizado_at,updated_at)
+            VALUES ($1,$2,NULL,now(),NULL,now())
+            ON CONFLICT (conductor_id) DO UPDATE SET
+                estado=EXCLUDED.estado, actividad_id=NULL,
+                actualizado_at=now(), finalizado_at=NULL, updated_at=now()
+        `, [conductorId, status]);
+
+        await client.query('COMMIT');
+        return { conductorId: Number(conductorId), status };
+    } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+    } finally {
+        client.release();
+    }
+});
+
 app.post('/api/driver/route/admin', { preHandler: auth }, async (req, reply) => {
     const user = req.user;
     const globalAdmin = await isGlobalPanelAdmin(user);
