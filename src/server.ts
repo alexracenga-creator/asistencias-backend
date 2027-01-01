@@ -377,7 +377,7 @@ app.get('/api/realtime/events', { preHandler: auth }, async (req: any, reply: an
 
     const heartbeat = setInterval(() => {
         try {
-            raw.write(`: ping ${Date.now()}\\n\\n`);
+            raw.write(`: ping ${Date.now()}\n\n`);
         } catch {
             clearInterval(heartbeat);
             realtimeClients.delete(client);
