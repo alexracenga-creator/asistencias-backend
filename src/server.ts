@@ -2919,7 +2919,7 @@ app.post('/api/driver/status/admin', { preHandler: [auth, blockGlobalPanelAdmin]
     const conductorId = String(req.body?.conductorId || '').trim();
     const status = String(req.body?.status || '').trim().toUpperCase();
     const allowed = ['DISPONIBLE', 'OTRA_ACTIVIDAD', 'VEHICULO_VARADO'];
-    if (!/^[1-9]\\d*$/.test(conductorId) || !Number.isSafeInteger(Number(conductorId)) || !allowed.includes(status))
+    if (!/^[1-9]\d*$/.test(conductorId) || !Number.isSafeInteger(Number(conductorId)) || !allowed.includes(status))
         return reply.code(400).send({ error: 'DATOS_DE_ESTADO_INVALIDOS', allowed });
 
     const client = await pool.connect();
