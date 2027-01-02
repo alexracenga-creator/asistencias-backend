@@ -3709,6 +3709,10 @@ function normalizarNombreKit(valor: unknown): string {
 
     const catalogo: Record<string, string> = {
         'escalera de extension': 'Escalera de extensi\u00F3n',
+        // Variante persistida históricamente como "EXTENSIÃN": al retirar
+        // diacríticos queda "extensian", por lo que se incluye como alias.
+        'escalera de extensian': 'Escalera de extensi\u00F3n',
+        'escalera de extensia n': 'Escalera de extensi\u00F3n',
         'escalera de tijera': 'Escalera de tijera',
         'auxiliar sena': 'Auxiliar SENA',
         'portatil': 'Port\u00E1til',
