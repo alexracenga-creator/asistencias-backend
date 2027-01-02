@@ -5154,33 +5154,32 @@ app.setErrorHandler((e, request, reply) => {
     return reply.code(500).send({ error: 'ERROR_INTERNO' });
 });
 app.addHook('onClose', async () => { clearInterval(lunchExpiryTimer); await pool.end(); });
-// KIT_MOJIBAKE_DEDUP_MIGRATION_V1
-// Consolida exclusivamente los ítems de escalera cuyo nombre contiene el
-// carácter de codificación dañado Ã, siempre que exista el ítem canónico
-// del mismo conductor. Mueve unidades (y conserva préstamos por unidad_id)
-// antes de borrar el registro duplicado, todo dentro de una transacción.
+// KIT_MOJIBAKE_DEDUP_MIGRATION_V2
+// Consolida los ítems de escalera mal codificados con el canónico por conductor.
+// Se transfieren las unidades físicas; los préstamos e historial permanecen ligados
+// a sus IDs de unidad. Todo se ejecuta en una transacción.
 async function corregirDuplicadosEscaleraKit() {
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
-        const duplicados = await client.query(`
+        const candidatos = await client.query(`
             SELECT malo.id AS id_malo, bueno.id AS id_bueno,
-                   malo.conductor_id,
-                   COUNT(u.id)::int AS unidades
+                   malo.conductor_id, malo.nombre
             FROM asistencias.conductor_kit_items malo
             INNER JOIN asistencias.conductor_kit_items bueno
                 ON bueno.conductor_id = malo.conductor_id
                AND lower(btrim(bueno.nombre)) = lower('Escalera de extensión')
-            LEFT JOIN asistencias.conductor_kit_unidades u
-                ON u.item_id = malo.id
-            WHERE position('Ã' in upper(malo.nombre)) > 0
-              AND lower(btrim(malo.nombre)) LIKE 'escalera de extens%n'
-            GROUP BY malo.id, bueno.id, malo.conductor_id
+            WHERE lower(btrim(malo.nombre)) LIKE 'escalera de extens%'
+              AND malo.id <> bueno.id
+            ORDER BY malo.conductor_id, malo.id
         `);
-        for (const item of duplicados.rows) {
+        const duplicados = candidatos.rows.filter((item: any) =>
+            /[ÃÂ�]/.test(String(item.nombre || ''))
+        );
+        for (const item of duplicados) {
             await client.query(`
                 UPDATE asistencias.conductor_kit_unidades
-                SET item_id = $2, actualizado_at = now()
+                SET item_id = $2
                 WHERE item_id = $1
             `, [item.id_malo, item.id_bueno]);
             await client.query(`
@@ -5189,10 +5188,10 @@ async function corregirDuplicadosEscaleraKit() {
             `, [item.id_malo, item.conductor_id]);
         }
         await client.query('COMMIT');
-        app.log.info({ registrosConsolidados: duplicados.rowCount }, 'KIT: duplicados de escalera con codificación dañada consolidados');
-    } catch (error) {
+        app.log.info({ registrosConsolidados: duplicados.length }, 'KIT: duplicados de escalera con codificación dañada consolidados');
+    } catch (error: any) {
         await client.query('ROLLBACK').catch(() => undefined);
-        app.log.error({ error }, 'KIT: no se pudieron consolidar duplicados de escalera');
+        app.log.error({ errorMessage: String(error?.message || error), errorCode: error?.code || null }, 'KIT: no se pudieron consolidar duplicados de escalera');
         throw error;
     } finally {
         client.release();
