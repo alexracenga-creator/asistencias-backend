@@ -2967,7 +2967,7 @@ app.post('/api/driver/status/admin', { preHandler: [auth, blockGlobalPanelAdmin]
 
     const conductorId = String(req.body?.conductorId || '').trim();
     const status = String(req.body?.status || '').trim().toUpperCase();
-    const allowed = ['DISPONIBLE', 'OTRA_ACTIVIDAD', 'VEHICULO_VARADO'];
+    const allowed = ['DISPONIBLE', 'ALMUERZO', 'OTRA_ACTIVIDAD', 'VEHICULO_VARADO'];
     if (!/^[1-9]\d*$/.test(conductorId) || !Number.isSafeInteger(Number(conductorId)) || !allowed.includes(status))
         return reply.code(400).send({ error: 'DATOS_DE_ESTADO_INVALIDOS', allowed });
 
@@ -3002,6 +3002,24 @@ app.post('/api/driver/status/admin', { preHandler: [auth, blockGlobalPanelAdmin]
                     (conductor_id,sede_id,tipo,descripcion,inicio_at,creado_por)
                 VALUES ($1,$2,'OTRA','Estado establecido desde el panel de gestión',now(),$3)
             `, [conductorId, conductor.sede_id, actor?.id || null]);
+        }
+
+        // Mantener el registro de almuerzo sincronizado con el estado operativo.
+        if (status === 'ALMUERZO') {
+            await client.query(`
+                INSERT INTO asistencias.almuerzos (conductor_id,inicio_at,observacion)
+                SELECT $1,now(),'Almuerzo iniciado desde el panel de gestión'
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM asistencias.almuerzos
+                    WHERE conductor_id=$1 AND fin_at IS NULL
+                )
+            `, [conductorId]);
+        } else {
+            await client.query(`
+                UPDATE asistencias.almuerzos
+                SET fin_at=now()
+                WHERE conductor_id=$1 AND fin_at IS NULL
+            `, [conductorId]);
         }
 
         await client.query(`
