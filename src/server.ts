@@ -5154,7 +5154,56 @@ app.setErrorHandler((e, request, reply) => {
     return reply.code(500).send({ error: 'ERROR_INTERNO' });
 });
 app.addHook('onClose', async () => { clearInterval(lunchExpiryTimer); await pool.end(); });
-app.listen({ port: Number(process.env.PORT || 3000), host: '0.0.0.0' });
+// KIT_MOJIBAKE_DEDUP_MIGRATION_V1
+// Consolida exclusivamente los ítems de escalera cuyo nombre contiene el
+// carácter de codificación dañado Ã, siempre que exista el ítem canónico
+// del mismo conductor. Mueve unidades (y conserva préstamos por unidad_id)
+// antes de borrar el registro duplicado, todo dentro de una transacción.
+async function corregirDuplicadosEscaleraKit() {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const duplicados = await client.query(`
+            SELECT malo.id AS id_malo, bueno.id AS id_bueno,
+                   malo.conductor_id,
+                   COUNT(u.id)::int AS unidades
+            FROM asistencias.conductor_kit_items malo
+            INNER JOIN asistencias.conductor_kit_items bueno
+                ON bueno.conductor_id = malo.conductor_id
+               AND lower(btrim(bueno.nombre)) = lower('Escalera de extensión')
+            LEFT JOIN asistencias.conductor_kit_unidades u
+                ON u.item_id = malo.id
+            WHERE position('Ã' in upper(malo.nombre)) > 0
+              AND lower(btrim(malo.nombre)) LIKE 'escalera de extens%n'
+            GROUP BY malo.id, bueno.id, malo.conductor_id
+        `);
+        for (const item of duplicados.rows) {
+            await client.query(`
+                UPDATE asistencias.conductor_kit_unidades
+                SET item_id = $2, actualizado_at = now()
+                WHERE item_id = $1
+            `, [item.id_malo, item.id_bueno]);
+            await client.query(`
+                DELETE FROM asistencias.conductor_kit_items
+                WHERE id = $1 AND conductor_id = $2
+            `, [item.id_malo, item.conductor_id]);
+        }
+        await client.query('COMMIT');
+        app.log.info({ registrosConsolidados: duplicados.rowCount }, 'KIT: duplicados de escalera con codificación dañada consolidados');
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        app.log.error({ error }, 'KIT: no se pudieron consolidar duplicados de escalera');
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+corregirDuplicadosEscaleraKit()
+    .then(() => app.listen({ port: Number(process.env.PORT || 3000), host: '0.0.0.0' }))
+    .catch((error) => {
+        app.log.error({ error }, 'No se inicia el backend porque falló la migración de inventario KIT');
+        process.exit(1);
+    });
 
 
 
