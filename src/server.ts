@@ -5178,9 +5178,22 @@ async function corregirDuplicadosEscaleraKit() {
         );
         for (const item of duplicados) {
             await client.query(`
-                UPDATE asistencias.conductor_kit_unidades
-                SET item_id = $2
-                WHERE item_id = $1
+                WITH base AS (
+                    SELECT COALESCE(MAX(numero_unidad), 0)::int AS max_numero
+                    FROM asistencias.conductor_kit_unidades
+                    WHERE item_id = $2
+                ),
+                trasladadas AS (
+                    SELECT id,
+                           ROW_NUMBER() OVER (ORDER BY numero_unidad, id)::int AS posicion
+                    FROM asistencias.conductor_kit_unidades
+                    WHERE item_id = $1
+                )
+                UPDATE asistencias.conductor_kit_unidades u
+                SET item_id = $2,
+                    numero_unidad = base.max_numero + trasladadas.posicion
+                FROM base, trasladadas
+                WHERE u.id = trasladadas.id
             `, [item.id_malo, item.id_bueno]);
             await client.query(`
                 DELETE FROM asistencias.conductor_kit_items
