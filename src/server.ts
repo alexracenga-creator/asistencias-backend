@@ -3029,7 +3029,7 @@ app.post('/api/driver/status/admin', { preHandler: [auth, blockGlobalPanelAdmin]
             ON CONFLICT (conductor_id) DO UPDATE SET
                 estado=EXCLUDED.estado, actividad_id=NULL,
                 actualizado_at=now(), finalizado_at=NULL, updated_at=now()
-        `, [conductorId, status]);
+        `, [conductorId, status === 'ALMUERZO' ? 'EN_ALMUERZO' : status]);
 
         await client.query('COMMIT');
         return { conductorId: Number(conductorId), status };
