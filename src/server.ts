@@ -3691,11 +3691,12 @@ app.post('/api/admin/kit/recursos-adicionales/:id/devolver', { preHandler: auth 
 function normalizarNombreKit(valor: unknown): string {
     let nombre = String(valor ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
 
-    const equivalencias: Array<[string, string]> = [
-        ['Escalera de extensiÃƒÂ³n', 'Escalera de extensi\u00F3n'],
-        ['Escalera de extensiÃ³n', 'Escalera de extensi\u00F3n'],
-        ['PortÃƒÂ¡til', 'Port\u00E1til'],
-        ['PortÃ¡til', 'Port\u00E1til']
+    const equivalencias: Array<[RegExp, string]> = [
+        [/escalera de extensiÃƒÂ³n/gi, 'Escalera de extensi\u00F3n'],
+        [/escalera de extensiÃ³n/gi, 'Escalera de extensi\u00F3n'],
+        [/escalera de extensiÃn/gi, 'Escalera de extensi\u00F3n'],
+        [/portÃƒÂ¡til/gi, 'Port\u00E1til'],
+        [/portÃ¡til/gi, 'Port\u00E1til']
     ];
 
     for (const [incorrecto, correcto] of equivalencias) {
